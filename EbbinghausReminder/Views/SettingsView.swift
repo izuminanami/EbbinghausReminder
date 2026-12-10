@@ -7,6 +7,8 @@ struct SettingsView: View {
     @Binding var isShowing: Bool
     @State private var notificationTime = Date()
     @State private var notificationStatus: UNAuthorizationStatus = .notDetermined
+    @State private var isShowingProfile = false
+    @ObservedObject private var profileStore = UserProfileStore.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -68,12 +70,35 @@ struct SettingsView: View {
             .buttonStyle(.borderedProminent)
             .tint(Color("PrimaryColor"))
             .frame(maxWidth: .infinity)
+
+            Divider()
+
+            Button {
+                AnalyticsService.shared.log("user_profile_opened", parameters: ["source": "settings"])
+                isShowingProfile = true
+            } label: {
+                HStack {
+                    Image(systemName: "person.crop.circle")
+                    Text("あなたについて（任意）")
+                    Spacer()
+                    Text(profileStore.answeredCount == 0 ? "未回答" : "\(profileStore.answeredCount)/4")
+                        .foregroundColor(Color("GrayTextColor"))
+                    Image(systemName: "chevron.right")
+                        .font(.footnote)
+                        .foregroundColor(Color("GrayTextColor"))
+                }
+                .font(.subheadline)
+            }
+            .foregroundColor(Color("TextColor"))
         }
         .padding(24)
         .frame(width: 340)
         .background(Color("CardBackground"))
         .clipShape(RoundedRectangle(cornerRadius: 16))
         .shadow(radius: 10)
+        .sheet(isPresented: $isShowingProfile) {
+            UserProfileSheet(store: profileStore)
+        }
         .onAppear {
             notificationTime = taskManager.preferredNotificationTime
             refreshNotificationStatus()

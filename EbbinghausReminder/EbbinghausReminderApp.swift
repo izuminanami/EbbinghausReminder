@@ -161,6 +161,7 @@ private struct AppRootView: View {
         } else {
             isShowingOnboarding = !hasCompletedOnboarding
         }
+        UserProfileStore.shared.applyToAnalytics()
         AnalyticsService.shared.setUserProperty(
             hasCompletedOnboarding ? "completed" : "not_completed",
             forName: "onboarding_status"

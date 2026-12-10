@@ -4,6 +4,10 @@ struct OnboardingView: View {
     @EnvironmentObject private var taskManager: TaskManager
     @State private var page = 0
     @State private var notificationTime = Date()
+    @ObservedObject private var profileStore = UserProfileStore.shared
+
+    private let profilePage = 2
+    private let lastPage = 3
 
     let onFinish: () -> Void
 
@@ -11,9 +15,12 @@ struct OnboardingView: View {
         VStack(spacing: 24) {
             HStack {
                 Spacer()
-                if page < 2 {
+                if page < lastPage {
                     Button("あとで") {
                         AnalyticsService.shared.log("onboarding_skipped", parameters: ["page": page])
+                        if page == profilePage {
+                            profileStore.logSubmitted(source: "onboarding")
+                        }
                         onFinish()
                     }
                     .foregroundColor(Color("GrayTextColor"))
@@ -36,15 +43,21 @@ struct OnboardingView: View {
                 )
                 .tag(1)
 
+                profilePageView
+                    .tag(profilePage)
+
                 notificationPage
-                    .tag(2)
+                    .tag(lastPage)
             }
             .tabViewStyle(.page(indexDisplayMode: .always))
             .indexViewStyle(.page(backgroundDisplayMode: .always))
 
-            if page < 2 {
+            if page < lastPage {
                 Button("次へ") {
                     AnalyticsService.shared.log("onboarding_next_tapped", parameters: ["from_page": page])
+                    if page == profilePage {
+                        profileStore.logSubmitted(source: "onboarding")
+                    }
                     withAnimation { page += 1 }
                 }
                 .buttonStyle(.borderedProminent)
@@ -88,6 +101,27 @@ struct OnboardingView: View {
             AnalyticsService.shared.log("onboarding_page_viewed", parameters: ["page": newPage + 1])
             AnalyticsService.shared.screen("onboarding_\(newPage + 1)")
         }
+    }
+
+    private var profilePageView: some View {
+        VStack(spacing: 20) {
+            Image(systemName: "person.crop.circle.badge.questionmark")
+                .font(.system(size: 60))
+                .foregroundStyle(Color("PrimaryColor"))
+
+            Text("あなたについて")
+                .font(.largeTitle.bold())
+                .multilineTextAlignment(.center)
+                .foregroundColor(Color("TextColor"))
+
+            Text("アプリ改善の参考にします。回答は任意で、あとから歯車ボタンで変更できます。")
+                .font(.body)
+                .multilineTextAlignment(.center)
+                .foregroundColor(Color("GrayTextColor"))
+
+            UserProfileFields(store: profileStore)
+        }
+        .padding(.bottom, 24)
     }
 
     private var notificationPage: some View {
