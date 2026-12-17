@@ -6,11 +6,16 @@ final class TaskManager: ObservableObject {
     @Published var completedTasks: [Task] = []
     @Published private(set) var notificationHour: Int
     @Published private(set) var notificationMinute: Int
+    /// 値が変わったら、画面側でApp Storeのレビュー依頼を表示する
+    @Published private(set) var reviewRequestCount = 0
 
     private let tasksKey = "tasks"
     private let completedTasksKey = "completedTasks"
     private let notificationHourKey = "notificationHour"
     private let notificationMinuteKey = "notificationMinute"
+    private let reviewCompletionCountKey = "reviewPromptCompletionCount"
+    private let reviewPromptVersionKey = "reviewPromptLastVersion"
+    private let reviewPromptThreshold = 5
 
     init() {
         let defaults = UserDefaults.standard
@@ -173,6 +178,24 @@ final class TaskManager: ObservableObject {
             ),
             "active_task_count": tasks.count,
             "completed_task_count": completedTasks.count
+        ])
+        requestReviewIfAppropriate()
+    }
+
+    /// 復習を一定回数完了したユーザーに、バージョンごとに1回だけレビューを依頼する
+    private func requestReviewIfAppropriate() {
+        let defaults = UserDefaults.standard
+        let count = defaults.integer(forKey: reviewCompletionCountKey) + 1
+        defaults.set(count, forKey: reviewCompletionCountKey)
+
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        guard count >= reviewPromptThreshold,
+              defaults.string(forKey: reviewPromptVersionKey) != version else { return }
+
+        defaults.set(version, forKey: reviewPromptVersionKey)
+        reviewRequestCount += 1
+        AnalyticsService.shared.log("review_prompt_requested", parameters: [
+            "completion_count": count
         ])
     }
 

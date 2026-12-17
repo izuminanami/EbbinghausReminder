@@ -5,6 +5,7 @@
 //  Created by 泉七海 on 2025/02/05.
 //
 
+import StoreKit
 import SwiftUI
 import UserNotifications
 
@@ -70,6 +71,7 @@ private struct AppRootView: View {
     @State private var didEvaluateOnboarding = false
     @State private var selectedTab = Self.initialTab
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.requestReview) private var requestReview
 
     var body: some View {
         GeometryReader { geometry in
@@ -118,6 +120,14 @@ private struct AppRootView: View {
             let screen = Self.screenName(for: newValue)
             AnalyticsService.shared.log("tab_selected", parameters: ["tab": screen])
             AnalyticsService.shared.screen(screen)
+        }
+        .onChange(of: taskManager.reviewRequestCount) { _, _ in
+            guard !Self.isStoreScreenshotMode else { return }
+            _Concurrency.Task { @MainActor in
+                // 完了操作のアニメーションが終わってから表示する
+                try? await _Concurrency.Task.sleep(for: .seconds(1))
+                requestReview()
+            }
         }
         .onChange(of: scenePhase) { _, newPhase in
             AnalyticsService.shared.log("app_lifecycle_changed", parameters: [
