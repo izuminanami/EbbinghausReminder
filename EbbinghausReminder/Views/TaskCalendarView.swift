@@ -5,56 +5,34 @@ struct TaskCalendarView: View {
     @EnvironmentObject private var subscriptionStore: SupportSubscriptionStore
     @State private var selectedDate = Date()
     @State private var displayedMonth = Date()
-    @State private var isAddingTask = false
     @State private var isShowingSupport = false
-    @State private var editingTask: Task?
-    @State private var completingTaskIDs: Set<UUID> = []
+    @State private var formRoute: TaskFormRoute?
 
     private let calendar = Calendar.current
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 4), count: 7)
 
     var body: some View {
-        ZStack {
-            VStack(spacing: 0) {
-                header
-                monthCalendar
-                selectedDayHeader
+        VStack(spacing: 0) {
+            header
 
-                if selectedDayTasks.isEmpty {
-                    Spacer()
-                    Text("この日の復習はありません")
-                        .foregroundColor(Color("GrayTextColor"))
-                    Spacer()
-                } else {
-                    taskList
+            // 小さい画面や大きい文字でもタスクに届くよう、カレンダーごとスクロールする
+            List {
+                Section {
+                    monthCalendar
+                        .listRowBackground(Color("CardBackground"))
+                        .listRowInsets(EdgeInsets(top: 14, leading: 14, bottom: 14, trailing: 14))
                 }
+                selectedDaySection
             }
-            .background(Color("BackgroundColor").ignoresSafeArea())
-
-            if isAddingTask || editingTask != nil {
-                Color.black.opacity(0.3)
-                    .ignoresSafeArea()
-                    .onTapGesture {
-                        withAnimation {
-                            isAddingTask = false
-                            editingTask = nil
-                        }
-                    }
-            }
-
-            if isAddingTask {
-                TaskAddPopupView(isShowing: $isAddingTask, initialDate: selectedDate, source: "calendar")
-                    .transition(.opacity)
-                    .zIndex(1)
-            }
-
-            if let task = editingTask {
-                TaskEditPopupView(task: task, isShowing: editingTaskBinding, source: "calendar")
-                    .transition(.opacity)
-                    .zIndex(1)
-            }
+            .scrollContentBackground(.hidden)
+            .listStyle(.insetGrouped)
+            .contentMargins(.top, 0, for: .scrollContent)
         }
-        .ignoresSafeArea(.keyboard, edges: .bottom)
+        .background(Color("BackgroundColor").ignoresSafeArea())
+        .taskUndoToast()
+        .sheet(item: $formRoute) { route in
+            TaskFormSheet(mode: route.mode, source: "calendar")
+        }
         .sheet(isPresented: $isShowingSupport) {
             SupportDeveloperView(source: "calendar")
                 .environmentObject(subscriptionStore)
@@ -62,29 +40,30 @@ struct TaskCalendarView: View {
     }
 
     private var header: some View {
-        HStack {
+        HStack(spacing: 4) {
             Text("カレンダー")
                 .font(.title2.bold())
                 .foregroundColor(Color("PrimaryColor"))
+                .accessibilityAddTraits(.isHeader)
             Spacer()
             SupportSubscriptionButton(isPresented: $isShowingSupport, source: "calendar")
-            Button {
-                goToToday()
-            } label: {
+            Button(action: goToToday) {
                 Text("今日")
                     .font(.subheadline.bold())
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
-            Button {
-                AnalyticsService.shared.log("task_add_button_tapped", parameters: ["source": "calendar"])
-                withAnimation { isAddingTask = true }
-            } label: {
+            .accessibilityLabel("今日の日付へ移動")
+            Button(action: addTask) {
                 Image(systemName: "plus.circle.fill")
-                    .font(.title2)
+                    .headerIcon()
             }
+            .accessibilityLabel("タスクを追加")
         }
         .foregroundColor(Color("PrimaryColor"))
-        .padding(.horizontal, 20)
-        .padding(.vertical, 16)
+        .padding(.leading, 20)
+        .padding(.trailing, 10)
+        .padding(.vertical, 8)
     }
 
     private var monthCalendar: some View {
@@ -92,7 +71,11 @@ struct TaskCalendarView: View {
             HStack {
                 Button { moveMonth(by: -1) } label: {
                     Image(systemName: "chevron.left")
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("前の月")
                 Spacer()
                 Text(displayedMonth, format: .dateTime.year().month(.wide))
                     .font(.headline)
@@ -100,12 +83,16 @@ struct TaskCalendarView: View {
                 Spacer()
                 Button { moveMonth(by: 1) } label: {
                     Image(systemName: "chevron.right")
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("次の月")
             }
             .foregroundColor(Color("PrimaryColor"))
 
-            LazyVGrid(columns: columns, spacing: 6) {
-                ForEach(orderedWeekdaySymbols, id: \.self) { symbol in
+            LazyVGrid(columns: columns, spacing: 2) {
+                ForEach(Array(orderedWeekdaySymbols.enumerated()), id: \.offset) { _, symbol in
                     Text(symbol)
                         .font(.caption.bold())
                         .foregroundColor(Color("GrayTextColor"))
@@ -117,19 +104,18 @@ struct TaskCalendarView: View {
                         calendarDay(date)
                     } else {
                         Color.clear
-                            .frame(height: 38)
+                            .frame(height: 44)
                     }
                 }
             }
         }
-        .padding(14)
-        .background(Color("CardBackground"))
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-        .padding(.horizontal, 16)
+        // 7列に収まる範囲で文字サイズの設定に追従する
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
     private func calendarDay(_ date: Date) -> some View {
         let isSelected = calendar.isDate(date, inSameDayAs: selectedDate)
+        let isToday = calendar.isDateInToday(date)
         let hasTasks = taskManager.tasks.contains {
             calendar.isDate($0.scheduledDate, inSameDayAs: date)
         }
@@ -143,14 +129,13 @@ struct TaskCalendarView: View {
             ])
             withAnimation(.easeInOut(duration: 0.15)) {
                 selectedDate = date
-                completingTaskIDs.removeAll()
             }
         } label: {
             ZStack(alignment: .bottom) {
                 Text("\(calendar.component(.day, from: date))")
-                    .font(.subheadline)
-                    .foregroundColor(isSelected ? .white : Color("TextColor"))
-                    .frame(maxWidth: .infinity, minHeight: 34)
+                    .font(isToday ? .subheadline.bold() : .subheadline)
+                    .foregroundColor(isSelected ? .white : Color(isToday ? "PrimaryColor" : "TextColor"))
+                    .frame(maxWidth: .infinity, minHeight: 40)
                     .background {
                         Circle()
                             .fill(isSelected ? Color("PrimaryColor") : .clear)
@@ -163,74 +148,52 @@ struct TaskCalendarView: View {
                         .padding(.bottom, 2)
                 }
             }
-            .frame(height: 38)
+            .frame(height: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(accessibilityLabel(for: date, hasTasks: hasTasks))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
-    private var selectedDayHeader: some View {
-        HStack {
-            Text(selectedDate, format: .dateTime.month(.wide).day().weekday(.wide))
-                .font(.headline)
-                .foregroundColor(Color("TextColor"))
-            Spacer()
-            if !selectedDayTasks.isEmpty {
-                Text("\(selectedDayTasks.count)件")
-                    .font(.subheadline)
-                    .foregroundColor(Color("GrayTextColor"))
+    private var selectedDaySection: some View {
+        Section {
+            if selectedDayTasks.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("この日の復習はありません")
+                        .foregroundColor(Color("GrayTextColor"))
+                    if selectedDate >= calendar.startOfDay(for: Date()) {
+                        Button("この日にタスクを追加", action: addTask)
+                            .buttonStyle(.borderless)
+                            .foregroundColor(Color("PrimaryColor"))
+                            .frame(minHeight: 44)
+                    }
+                }
+                .listRowBackground(Color("CardBackground"))
+            } else {
+                ForEach(selectedDayTasks) { task in
+                    TaskRow(
+                        task: task,
+                        onEdit: { formRoute = .edit(task) },
+                        onComplete: { taskManager.completeTask(task, source: "calendar") },
+                        onDelete: { taskManager.deleteTask(task, source: "calendar") }
+                    )
+                }
             }
-        }
-        .padding(.horizontal, 20)
-        .padding(.top, 16)
-        .padding(.bottom, 6)
-    }
-
-    private var taskList: some View {
-        List {
-            ForEach(selectedDayTasks) { task in
-                HStack(spacing: 12) {
-                    Text(task.title)
-                        .foregroundColor(Color("TextColor"))
-                    Spacer()
-                    Text("\(task.completionCount + 1)回目")
+        } header: {
+            HStack {
+                Text(selectedDate, format: .dateTime.month(.wide).day().weekday(.wide))
+                    .font(.headline)
+                    .foregroundColor(Color("TextColor"))
+                Spacer()
+                if !selectedDayTasks.isEmpty {
+                    Text("\(selectedDayTasks.count)件")
                         .font(.subheadline)
                         .foregroundColor(Color("GrayTextColor"))
-                    Button {
-                        complete(task)
-                    } label: {
-                        Image(systemName: completingTaskIDs.contains(task.id) ? "checkmark.circle.fill" : "circle")
-                            .font(.title2)
-                            .foregroundColor(
-                                completingTaskIDs.contains(task.id) ? .green : Color("PrimaryColor")
-                            )
-                    }
-                    .buttonStyle(.borderless)
-                    .disabled(completingTaskIDs.contains(task.id))
-                }
-                .padding(.vertical, 8)
-                .listRowBackground(Color("CardBackground"))
-                .swipeActions(edge: .leading, allowsFullSwipe: false) {
-                    Button {
-                        editingTask = task
-                    } label: {
-                        Label("編集", systemImage: "pencil")
-                    }
-                    .tint(Color("PrimaryColor"))
-                }
-                .swipeActions(edge: .trailing) {
-                    Button(role: .destructive) {
-                        taskManager.deleteTask(task, source: "calendar")
-                    } label: {
-                        Label("削除", systemImage: "trash")
-                    }
-                    .tint(Color("DeleteColor"))
                 }
             }
+            .textCase(nil)
         }
-        .scrollContentBackground(.hidden)
-        .background(Color("BackgroundColor"))
-        .listStyle(.insetGrouped)
     }
 
     private var selectedDayTasks: [Task] {
@@ -261,13 +224,6 @@ struct TaskCalendarView: View {
         return Array(symbols[startIndex...] + symbols[..<startIndex])
     }
 
-    private var editingTaskBinding: Binding<Bool> {
-        Binding(
-            get: { editingTask != nil },
-            set: { if !$0 { editingTask = nil } }
-        )
-    }
-
     private func moveMonth(by value: Int) {
         guard let newMonth = calendar.date(byAdding: .month, value: value, to: displayedMonth),
               let firstDay = calendar.date(from: calendar.dateComponents([.year, .month], from: newMonth)) else {
@@ -276,7 +232,6 @@ struct TaskCalendarView: View {
         withAnimation(.easeInOut(duration: 0.2)) {
             displayedMonth = newMonth
             selectedDate = firstDay
-            completingTaskIDs.removeAll()
         }
         AnalyticsService.shared.log("calendar_month_changed", parameters: [
             "direction": value < 0 ? "previous" : "next"
@@ -288,19 +243,12 @@ struct TaskCalendarView: View {
         withAnimation(.easeInOut(duration: 0.2)) {
             selectedDate = Date()
             displayedMonth = Date()
-            completingTaskIDs.removeAll()
         }
     }
 
-    private func complete(_ task: Task) {
-        guard !completingTaskIDs.contains(task.id) else { return }
-        completingTaskIDs.insert(task.id)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
-            withAnimation(.easeInOut(duration: 0.25)) {
-                taskManager.completeTask(task, source: "calendar")
-                completingTaskIDs.remove(task.id)
-            }
-        }
+    private func addTask() {
+        AnalyticsService.shared.log("task_add_button_tapped", parameters: ["source": "calendar"])
+        formRoute = .add(selectedDate)
     }
 
     private func accessibilityLabel(for date: Date, hasTasks: Bool) -> String {
@@ -312,4 +260,5 @@ struct TaskCalendarView: View {
 #Preview {
     TaskCalendarView()
         .environmentObject(TaskManager())
+        .environmentObject(SupportSubscriptionStore())
 }

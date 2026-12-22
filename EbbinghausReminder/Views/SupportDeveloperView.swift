@@ -177,6 +177,7 @@ struct SupportSubscriptionButton: View {
                 isPresented = true
             } label: {
                 Image(systemName: "crown")
+                    .headerIcon()
                     .accessibilityLabel("広告を削除して開発者を支援")
             }
         }

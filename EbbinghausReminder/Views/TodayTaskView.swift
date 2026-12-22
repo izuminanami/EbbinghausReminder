@@ -5,66 +5,30 @@ struct TodayTaskView: View {
     @EnvironmentObject private var subscriptionStore: SupportSubscriptionStore
     @AppStorage("taskSortOption") private var sortOptionRawValue = TaskSortOption.scheduledDate.rawValue
 
-    @State private var isAddingTask = false
-    @State private var isShowingInfo = false
+    @State private var formRoute: TaskFormRoute?
     @State private var isShowingSettings = false
     @State private var isShowingSupport = false
-    @State private var editingTask: Task?
-    @State private var completingTaskIDs: Set<UUID> = []
 
     var body: some View {
-        ZStack {
-            VStack(spacing: 0) {
-                header
+        VStack(spacing: 0) {
+            header
+
+            if overdueTasks.isEmpty && todayTasks.isEmpty {
+                emptyState
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
                 sortPicker
-
-                if overdueTasks.isEmpty && todayTasks.isEmpty {
-                    Spacer()
-                    VStack(spacing: 12) {
-                        Image(systemName: "checkmark.circle")
-                            .font(.system(size: 44))
-                            .foregroundColor(Color("PrimaryColor"))
-                        Text("今日の復習はありません")
-                            .foregroundColor(Color("GrayTextColor"))
-                    }
-                    Spacer()
-                } else {
-                    taskList
-                }
-            }
-            .background(Color("BackgroundColor").ignoresSafeArea())
-
-            if isPresentingPopup {
-                Color.black.opacity(0.3)
-                    .ignoresSafeArea()
-                    .onTapGesture { closePopups() }
-            }
-
-            if isAddingTask {
-                TaskAddPopupView(isShowing: $isAddingTask, source: "today")
-                    .transition(.opacity)
-                    .zIndex(1)
-            }
-
-            if isShowingInfo {
-                InfoView(isShowing: $isShowingInfo)
-                    .transition(.opacity)
-                    .zIndex(1)
-            }
-
-            if isShowingSettings {
-                SettingsView(isShowing: $isShowingSettings)
-                    .transition(.opacity)
-                    .zIndex(1)
-            }
-
-            if let task = editingTask {
-                TaskEditPopupView(task: task, isShowing: editingTaskBinding, source: "today")
-                    .transition(.opacity)
-                    .zIndex(1)
+                taskList
             }
         }
-        .ignoresSafeArea(.keyboard, edges: .bottom)
+        .background(Color("BackgroundColor").ignoresSafeArea())
+        .taskUndoToast()
+        .sheet(item: $formRoute) { route in
+            TaskFormSheet(mode: route.mode, source: "today")
+        }
+        .sheet(isPresented: $isShowingSettings) {
+            SettingsView()
+        }
         .sheet(isPresented: $isShowingSupport) {
             SupportDeveloperView(source: "today")
                 .environmentObject(subscriptionStore)
@@ -78,35 +42,55 @@ struct TodayTaskView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 16) {
+        HStack(spacing: 4) {
             Text("今日のタスク")
                 .font(.title2.bold())
                 .foregroundColor(Color("PrimaryColor"))
+                .accessibilityAddTraits(.isHeader)
             Spacer()
             SupportSubscriptionButton(isPresented: $isShowingSupport, source: "today")
             Button {
-                AnalyticsService.shared.log("info_opened", parameters: ["source": "today"])
-                withAnimation { isShowingInfo = true }
-            } label: {
-                Image(systemName: "info.circle")
-            }
-            Button {
                 AnalyticsService.shared.log("settings_opened", parameters: ["source": "today"])
-                withAnimation { isShowingSettings = true }
+                isShowingSettings = true
             } label: {
                 Image(systemName: "gearshape")
+                    .headerIcon()
             }
-            Button {
-                AnalyticsService.shared.log("task_add_button_tapped", parameters: ["source": "today"])
-                withAnimation { isAddingTask = true }
-            } label: {
+            .accessibilityLabel("設定と使い方")
+            Button(action: addTask) {
                 Image(systemName: "plus.circle.fill")
+                    .headerIcon()
+            }
+            .accessibilityLabel("タスクを追加")
+        }
+        .foregroundColor(Color("PrimaryColor"))
+        .padding(.leading, 20)
+        .padding(.trailing, 10)
+        .padding(.vertical, 8)
+    }
+
+    @ViewBuilder
+    private var emptyState: some View {
+        if let nextTask = taskManager.tasks.min(by: { $0.scheduledDate < $1.scheduledDate }) {
+            ContentUnavailableView {
+                Label("今日の復習はありません", systemImage: "checkmark.circle")
+            } description: {
+                Text("次は\(nextTask.scheduledDate.formatted(.dateTime.month().day().weekday()))の「\(nextTask.title)」です。")
+                    .foregroundColor(Color("GrayTextColor"))
+            }
+        } else {
+            ContentUnavailableView {
+                Label("覚えたいことを追加しましょう", systemImage: "square.and.pencil")
+            } description: {
+                Text("登録すると、忘れやすいタイミングで復習日をお知らせします。")
+                    .foregroundColor(Color("GrayTextColor"))
+            } actions: {
+                Button("タスクを追加", action: addTask)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .tint(Color("PrimaryColor"))
             }
         }
-        .font(.title2)
-        .foregroundColor(Color("PrimaryColor"))
-        .padding(.horizontal, 20)
-        .padding(.vertical, 16)
     }
 
     private var sortPicker: some View {
@@ -117,16 +101,7 @@ struct TodayTaskView: View {
                     .foregroundColor(Color("DeleteColor"))
             }
             Spacer()
-            Menu {
-                Picker("並び順", selection: $sortOptionRawValue) {
-                    ForEach(TaskSortOption.allCases) { option in
-                        Text(option.displayName).tag(option.rawValue)
-                    }
-                }
-            } label: {
-                Label(sortOption.displayName, systemImage: "arrow.up.arrow.down")
-                    .font(.subheadline)
-            }
+            TaskSortMenu(selection: $sortOptionRawValue)
         }
         .padding(.horizontal, 20)
         .padding(.bottom, 8)
@@ -156,51 +131,14 @@ struct TodayTaskView: View {
     }
 
     private func taskRow(_ task: Task, isOverdue: Bool) -> some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(task.title)
-                    .foregroundColor(Color("TextColor"))
-                if isOverdue {
-                    Text(task.scheduledDate, format: .dateTime.month().day())
-                        .font(.caption)
-                        .foregroundColor(Color("DeleteColor"))
-                }
-            }
-            Spacer()
-            Text("\(task.completionCount + 1)回目")
-                .font(.subheadline)
-                .foregroundColor(Color("GrayTextColor"))
-
-            Button {
-                complete(task)
-            } label: {
-                Image(systemName: completingTaskIDs.contains(task.id) ? "checkmark.circle.fill" : "circle")
-                    .font(.title2)
-                    .foregroundColor(
-                        completingTaskIDs.contains(task.id) ? .green : Color("PrimaryColor")
-                    )
-            }
-            .buttonStyle(.borderless)
-            .disabled(completingTaskIDs.contains(task.id))
-        }
-        .padding(.vertical, 8)
-        .listRowBackground(Color("CardBackground"))
-        .swipeActions(edge: .leading, allowsFullSwipe: false) {
-            Button {
-                editingTask = task
-            } label: {
-                Label("編集", systemImage: "pencil")
-            }
-            .tint(Color("PrimaryColor"))
-        }
-        .swipeActions(edge: .trailing) {
-            Button(role: .destructive) {
-                taskManager.deleteTask(task, source: "today")
-            } label: {
-                Label("削除", systemImage: "trash")
-            }
-            .tint(Color("DeleteColor"))
-        }
+        TaskRow(
+            task: task,
+            dateText: isOverdue ? task.scheduledDate.formatted(.dateTime.month().day()) : nil,
+            isOverdue: isOverdue,
+            onEdit: { formRoute = .edit(task) },
+            onComplete: { taskManager.completeTask(task, source: "today") },
+            onDelete: { taskManager.deleteTask(task, source: "today") }
+        )
     }
 
     private var overdueTasks: [Task] {
@@ -220,39 +158,46 @@ struct TodayTaskView: View {
         TaskSortOption(rawValue: sortOptionRawValue) ?? .scheduledDate
     }
 
-    private var isPresentingPopup: Bool {
-        isAddingTask || isShowingInfo || isShowingSettings || editingTask != nil
+    private func addTask() {
+        AnalyticsService.shared.log("task_add_button_tapped", parameters: ["source": "today"])
+        formRoute = .add(Date())
     }
+}
 
-    private var editingTaskBinding: Binding<Bool> {
-        Binding(
-            get: { editingTask != nil },
-            set: { if !$0 { editingTask = nil } }
-        )
-    }
+/// 並び順の選択メニュー。
+struct TaskSortMenu: View {
+    @Binding var selection: String
 
-    private func complete(_ task: Task) {
-        guard !completingTaskIDs.contains(task.id) else { return }
-        completingTaskIDs.insert(task.id)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
-            withAnimation(.easeInOut(duration: 0.25)) {
-                taskManager.completeTask(task, source: "today")
-                completingTaskIDs.remove(task.id)
+    var body: some View {
+        Menu {
+            Picker("並び順", selection: $selection) {
+                ForEach(TaskSortOption.allCases) { option in
+                    Text(option.displayName).tag(option.rawValue)
+                }
             }
+        } label: {
+            Label(
+                (TaskSortOption(rawValue: selection) ?? .scheduledDate).displayName,
+                systemImage: "arrow.up.arrow.down"
+            )
+            .font(.subheadline)
         }
+        .accessibilityLabel("並び順")
+        .accessibilityValue((TaskSortOption(rawValue: selection) ?? .scheduledDate).displayName)
     }
+}
 
-    private func closePopups() {
-        withAnimation {
-            isAddingTask = false
-            isShowingInfo = false
-            isShowingSettings = false
-            editingTask = nil
-        }
+extension Image {
+    /// ヘッダー用アイコン。タップ領域を44pt以上にする。
+    func headerIcon() -> some View {
+        font(.title2)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
     }
 }
 
 #Preview {
     TodayTaskView()
         .environmentObject(TaskManager())
+        .environmentObject(SupportSubscriptionStore())
 }

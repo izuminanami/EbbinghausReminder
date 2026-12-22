@@ -4,98 +4,56 @@ import UserNotifications
 struct SettingsView: View {
     @EnvironmentObject private var taskManager: TaskManager
     @Environment(\.scenePhase) private var scenePhase
-    @Binding var isShowing: Bool
+    @Environment(\.dismiss) private var dismiss
     @State private var notificationTime = Date()
-    @State private var notificationStatus: UNAuthorizationStatus = .notDetermined
+    @State private var notificationStatus: UNAuthorizationStatus?
     @State private var isShowingProfile = false
     @ObservedObject private var profileStore = UserProfileStore.shared
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack {
-                Text("通知設定")
-                    .font(.title2.bold())
-                    .foregroundColor(Color("PrimaryColor"))
-                Spacer()
-                Button {
-                    withAnimation { isShowing = false }
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.title2)
-                }
-                .foregroundColor(Color("PrimaryColor"))
-            }
+        NavigationStack {
+            Form {
+                notificationSection
 
-            Text("復習通知の時刻")
-                .font(.headline)
-                .foregroundColor(Color("TextColor"))
-
-            HStack(spacing: 8) {
-                Image(systemName: notificationStatusIcon)
-                    .foregroundColor(notificationStatusColor)
-                Text(notificationStatusText)
-                    .font(.subheadline)
-                    .foregroundColor(Color("TextColor"))
-                Spacer()
-                if notificationStatus == .denied {
-                    Button("設定を開く") {
-                        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
-                        AnalyticsService.shared.log("system_notification_settings_opened")
-                        UIApplication.shared.open(url)
+                Section {
+                    NavigationLink {
+                        InfoView()
+                    } label: {
+                        Label("使い方", systemImage: "questionmark.circle")
                     }
-                    .font(.subheadline.bold())
+                }
+
+                Section {
+                    Button {
+                        AnalyticsService.shared.log("user_profile_opened", parameters: ["source": "settings"])
+                        isShowingProfile = true
+                    } label: {
+                        LabeledContent {
+                            Text(profileStore.answeredCount == 0 ? "未回答" : "\(profileStore.answeredCount)/4")
+                        } label: {
+                            Label {
+                                Text("あなたについて（任意）")
+                                    .foregroundColor(Color("TextColor"))
+                            } icon: {
+                                Image(systemName: "person.crop.circle")
+                            }
+                        }
+                    }
+                } footer: {
+                    Text("回答はアプリ改善の参考にします。")
                 }
             }
-            .padding(12)
-            .background(Color("BackgroundColor"))
-            .clipShape(RoundedRectangle(cornerRadius: 10))
-
-            DatePicker(
-                "通知時刻",
-                selection: $notificationTime,
-                displayedComponents: .hourAndMinute
-            )
-            .datePickerStyle(.wheel)
-            .labelsHidden()
-            .frame(maxWidth: .infinity)
-
-            Text("保存すると、実行中タスクの通知が選択した時刻に更新されます。通知はタスクを初めて登録したときにも確認されます。")
-                .font(.footnote)
-                .foregroundColor(Color("GrayTextColor"))
-
-            Button("時刻を保存") {
-                taskManager.updateNotificationTime(to: notificationTime, source: "settings")
-                withAnimation { isShowing = false }
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(Color("PrimaryColor"))
-            .frame(maxWidth: .infinity)
-
-            Divider()
-
-            Button {
-                AnalyticsService.shared.log("user_profile_opened", parameters: ["source": "settings"])
-                isShowingProfile = true
-            } label: {
-                HStack {
-                    Image(systemName: "person.crop.circle")
-                    Text("あなたについて（任意）")
-                    Spacer()
-                    Text(profileStore.answeredCount == 0 ? "未回答" : "\(profileStore.answeredCount)/4")
-                        .foregroundColor(Color("GrayTextColor"))
-                    Image(systemName: "chevron.right")
-                        .font(.footnote)
-                        .foregroundColor(Color("GrayTextColor"))
+            .scrollContentBackground(.hidden)
+            .background(Color("BackgroundColor").ignoresSafeArea())
+            .navigationTitle("設定")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("閉じる") { dismiss() }
                 }
-                .font(.subheadline)
             }
-            .foregroundColor(Color("TextColor"))
         }
-        .padding(24)
-        .frame(width: 340)
-        .background(Color("CardBackground"))
-        .clipShape(RoundedRectangle(cornerRadius: 16))
-        .shadow(radius: 10)
+        .tint(Color("PrimaryColor"))
         .sheet(isPresented: $isShowingProfile) {
             UserProfileSheet(store: profileStore)
         }
@@ -104,11 +62,53 @@ struct SettingsView: View {
             refreshNotificationStatus()
             AnalyticsService.shared.screen("settings")
         }
-        .onChange(of: scenePhase) { newPhase in
+        .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active {
                 refreshNotificationStatus()
             }
         }
+    }
+
+    private var notificationSection: some View {
+        Section {
+            LabeledContent {
+                if notificationStatus == .denied {
+                    Button("設定を開く") {
+                        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+                        AnalyticsService.shared.log("system_notification_settings_opened")
+                        UIApplication.shared.open(url)
+                    }
+                }
+            } label: {
+                Label {
+                    Text(notificationStatusText)
+                } icon: {
+                    Image(systemName: notificationStatusIcon)
+                        .foregroundColor(notificationStatusColor)
+                }
+            }
+
+            DatePicker(
+                "通知時刻",
+                selection: $notificationTime,
+                displayedComponents: .hourAndMinute
+            )
+
+            Button(isTimeChanged ? "時刻を保存" : "保存済み") {
+                taskManager.updateNotificationTime(to: notificationTime, source: "settings")
+            }
+            .disabled(!isTimeChanged)
+        } header: {
+            Text("復習の通知")
+        } footer: {
+            Text("保存すると、復習中のタスクの通知がすべてこの時刻に変わります。")
+        }
+    }
+
+    private var isTimeChanged: Bool {
+        let components = Calendar.current.dateComponents([.hour, .minute], from: notificationTime)
+        return components.hour != taskManager.notificationHour
+            || components.minute != taskManager.notificationMinute
     }
 
     private var notificationStatusText: String {
@@ -118,7 +118,9 @@ struct SettingsView: View {
         case .denied:
             return "通知がオフです"
         case .notDetermined:
-            return "保存時に通知を確認します"
+            return "最初のタスク追加時に確認します"
+        case nil:
+            return "通知の状態を確認中"
         @unknown default:
             return "通知状態を確認できません"
         }
@@ -132,6 +134,8 @@ struct SettingsView: View {
             return "exclamationmark.circle.fill"
         case .notDetermined:
             return "questionmark.circle.fill"
+        case nil:
+            return "ellipsis.circle"
         @unknown default:
             return "questionmark.circle.fill"
         }
@@ -145,6 +149,8 @@ struct SettingsView: View {
             return Color("DeleteColor")
         case .notDetermined:
             return Color("PrimaryColor")
+        case nil:
+            return Color("GrayTextColor")
         @unknown default:
             return Color("GrayTextColor")
         }

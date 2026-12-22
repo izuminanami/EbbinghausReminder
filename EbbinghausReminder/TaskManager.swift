@@ -1,6 +1,38 @@
 import Foundation
 import UserNotifications
 
+/// 直前の完了・削除を取り消すための情報。
+struct TaskUndoAction: Identifiable {
+    enum Kind {
+        case completed
+        case deleted
+    }
+
+    let id = UUID()
+    let kind: Kind
+    /// 操作前のタスク
+    let task: Task
+    let index: Int
+    let wasInCompletedList: Bool
+    /// 操作後の復習回数
+    let completionCount: Int
+    var nextDate: Date?
+
+    var isFullyCompleted: Bool { kind == .completed && nextDate == nil }
+
+    var message: String {
+        guard kind == .completed else { return "「\(task.title)」を削除しました" }
+        guard let nextDate else { return "4回の復習を達成しました！" }
+
+        let dateText = nextDate.formatted(.dateTime.month().day())
+        switch completionCount {
+        case 1: return "次の復習は明日（\(dateText)）"
+        case 2: return "次の復習は1週間後（\(dateText)）"
+        default: return "次の復習は1か月後（\(dateText)）"
+        }
+    }
+}
+
 final class TaskManager: ObservableObject {
     @Published var tasks: [Task] = []
     @Published var completedTasks: [Task] = []
@@ -8,6 +40,7 @@ final class TaskManager: ObservableObject {
     @Published private(set) var notificationMinute: Int
     /// 値が変わったら、画面側でApp Storeのレビュー依頼を表示する
     @Published private(set) var reviewRequestCount = 0
+    @Published private(set) var undoAction: TaskUndoAction?
 
     private let tasksKey = "tasks"
     private let completedTasksKey = "completedTasks"
@@ -68,6 +101,9 @@ final class TaskManager: ObservableObject {
 
     func updateTask(_ task: Task, title: String, date: Date, source: String = "unknown") {
         guard let index = tasks.firstIndex(where: { $0.id == task.id }) else { return }
+
+        // 編集後に古い内容へ戻さない
+        if undoAction?.task.id == task.id { undoAction = nil }
 
         let titleChanged = tasks[index].title != title
         let oldDay = Calendar.current.startOfDay(for: tasks[index].scheduledDate)
@@ -131,10 +167,12 @@ final class TaskManager: ObservableObject {
     func completeTask(_ task: Task, source: String = "unknown") {
         guard let index = tasks.firstIndex(where: { $0.id == task.id }) else { return }
 
+        let originalTask = tasks[index]
         let wasOverdue = tasks[index].scheduledDate < Calendar.current.startOfDay(for: Date())
         removeNotification(for: task)
         let nextCompletionCount = tasks[index].completionCount + 1
         let fullyCompleted = nextCompletionCount >= 4
+        var nextReviewDate: Date?
 
         if nextCompletionCount >= 4 {
             var completedTask = tasks[index]
@@ -164,9 +202,18 @@ final class TaskManager: ObservableObject {
                 to: Date()
             ) ?? Date()
             tasks[index].scheduledDate = applyingPreferredTime(to: nextDate)
+            nextReviewDate = tasks[index].scheduledDate
             scheduleNotificationIfAuthorized(for: tasks[index])
         }
 
+        undoAction = TaskUndoAction(
+            kind: .completed,
+            task: originalTask,
+            index: index,
+            wasInCompletedList: false,
+            completionCount: nextCompletionCount,
+            nextDate: nextReviewDate
+        )
         saveTasks()
         AnalyticsService.shared.log("task_completed", parameters: [
             "source": source,
@@ -200,7 +247,16 @@ final class TaskManager: ObservableObject {
     }
 
     func deleteTask(_ task: Task, source: String = "unknown") {
-        let list = tasks.contains(where: { $0.id == task.id }) ? "active" : "completed"
+        let activeIndex = tasks.firstIndex { $0.id == task.id }
+        guard let index = activeIndex ?? completedTasks.firstIndex(where: { $0.id == task.id }) else { return }
+        let list = activeIndex != nil ? "active" : "completed"
+        undoAction = TaskUndoAction(
+            kind: .deleted,
+            task: activeIndex != nil ? tasks[index] : completedTasks[index],
+            index: index,
+            wasInCompletedList: activeIndex == nil,
+            completionCount: task.completionCount
+        )
         removeNotification(for: task)
         tasks.removeAll { $0.id == task.id }
         completedTasks.removeAll { $0.id == task.id }
@@ -210,6 +266,39 @@ final class TaskManager: ObservableObject {
             "list": list,
             "review_number": task.completionCount + 1
         ])
+    }
+
+    /// 直前の完了・削除を取り消し、通知も元の予定へ戻す
+    func undoLastAction() {
+        guard let action = undoAction else { return }
+        undoAction = nil
+
+        tasks.removeAll { $0.id == action.task.id }
+        completedTasks.removeAll { $0.id == action.task.id }
+        if action.wasInCompletedList {
+            completedTasks.insert(action.task, at: min(action.index, completedTasks.count))
+        } else {
+            var task = action.task
+            task.scheduledDate = applyingPreferredTime(to: task.scheduledDate)
+            tasks.insert(task, at: min(action.index, tasks.count))
+            removeNotification(for: task)
+            scheduleNotificationIfAuthorized(for: task)
+        }
+
+        if action.kind == .completed {
+            let defaults = UserDefaults.standard
+            let count = defaults.integer(forKey: reviewCompletionCountKey)
+            defaults.set(max(count - 1, 0), forKey: reviewCompletionCountKey)
+        }
+        saveTasks()
+        AnalyticsService.shared.log("task_action_undone", parameters: [
+            "action": action.kind == .completed ? "completed" : "deleted",
+            "review_number": action.task.completionCount + 1
+        ])
+    }
+
+    func dismissUndo() {
+        undoAction = nil
     }
 
     private func applyingPreferredTime(to date: Date) -> Date {

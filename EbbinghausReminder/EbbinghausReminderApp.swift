@@ -51,6 +51,9 @@ struct EbbinghausReminderApp: App {
         UITabBar.appearance().backgroundColor = UIColor(named: "BackgroundColor")
         UITabBar.appearance().unselectedItemTintColor = UIColor(named: "GrayTextColor")
         UITabBar.appearance().tintColor = UIColor(named: "PrimaryColor")
+        UIPageControl.appearance().currentPageIndicatorTintColor = UIColor(named: "PrimaryColor")
+        UIPageControl.appearance().pageIndicatorTintColor = UIColor(named: "GrayTextColor")?
+            .withAlphaComponent(0.4)
     }
 
     var body: some Scene {
@@ -69,6 +72,8 @@ private struct AppRootView: View {
     @AppStorage("hasCompletedOnboarding") private var hasCompletedOnboarding = false
     @State private var isShowingOnboarding = false
     @State private var didEvaluateOnboarding = false
+    @State private var isShowingTrackingIntro = false
+    @State private var canPrepareTrackingSDKs = false
     @State private var selectedTab = Self.initialTab
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.requestReview) private var requestReview
@@ -80,17 +85,17 @@ private struct AppRootView: View {
                     TodayTaskView()
                         .tag(0)
                         .tabItem {
-                            Label("今日のタスク", systemImage: "calendar")
+                            Label("今日のタスク", systemImage: "checklist")
                         }
                     TaskExecutionView()
                         .tag(1)
                         .tabItem {
-                            Label("実行中", systemImage: "list.bullet")
+                            Label("復習中", systemImage: "arrow.triangle.2.circlepath")
                         }
                     TaskCalendarView()
                         .tag(2)
                         .tabItem {
-                            Label("カレンダー", systemImage: "calendar.circle")
+                            Label("カレンダー", systemImage: "calendar")
                         }
                 }
 
@@ -100,14 +105,15 @@ private struct AppRootView: View {
                     && trackingAuthorization.areSDKsReady
                     && subscriptionStore.hasCheckedEntitlement
                     && !subscriptionStore.isSubscribed {
-                    Divider()
                     AdMobBannerView(width: geometry.size.width)
-                        .padding(.top, 4)
+                        // タブの操作と広告の誤タップを防ぐ
+                        .padding(.top, 12)
                 }
             }
         }
+        .ignoresSafeArea(.keyboard)
         .background(Color("BackgroundColor").ignoresSafeArea())
-        .fullScreenCover(isPresented: $isShowingOnboarding) {
+        .fullScreenCover(isPresented: $isShowingOnboarding, onDismiss: beginTrackingFlow) {
             OnboardingView {
                 hasCompletedOnboarding = true
                 isShowingOnboarding = false
@@ -115,7 +121,21 @@ private struct AppRootView: View {
             .environmentObject(taskManager)
             .interactiveDismissDisabled()
         }
+        .sheet(isPresented: $isShowingTrackingIntro, onDismiss: { canPrepareTrackingSDKs = true }) {
+            TrackingIntroView { isShowingTrackingIntro = false }
+        }
         .onAppear(perform: evaluateOnboarding)
+        .sensoryFeedback(trigger: taskManager.undoAction?.id) { _, newID in
+            newID != nil && taskManager.undoAction?.kind == .completed ? .success : nil
+        }
+        .task(id: taskManager.undoAction?.id) {
+            guard let action = taskManager.undoAction else { return }
+            AccessibilityNotification.Announcement(action.message).post()
+            let seconds = UIAccessibility.isVoiceOverRunning ? 15 : 5
+            try? await _Concurrency.Task.sleep(for: .seconds(seconds))
+            guard !_Concurrency.Task.isCancelled else { return }
+            taskManager.dismissUndo()
+        }
         .onChange(of: selectedTab) { _, newValue in
             let screen = Self.screenName(for: newValue)
             AnalyticsService.shared.log("tab_selected", parameters: ["tab": screen])
@@ -124,8 +144,10 @@ private struct AppRootView: View {
         .onChange(of: taskManager.reviewRequestCount) { _, _ in
             guard !Self.isStoreScreenshotMode else { return }
             _Concurrency.Task { @MainActor in
-                // 完了操作のアニメーションが終わってから表示する
-                try? await _Concurrency.Task.sleep(for: .seconds(1))
+                // 「取り消す」を操作できるよう、完了の通知が消えてから表示する
+                while taskManager.undoAction != nil {
+                    try? await _Concurrency.Task.sleep(for: .seconds(0.5))
+                }
                 requestReview()
             }
         }
@@ -178,6 +200,17 @@ private struct AppRootView: View {
         )
         if isShowingOnboarding {
             AnalyticsService.shared.log("onboarding_started")
+        } else {
+            beginTrackingFlow()
+        }
+    }
+
+    /// 許可ダイアログの前に、何のための確認かを説明する
+    private func beginTrackingFlow() {
+        if trackingAuthorization.needsAuthorizationRequest {
+            isShowingTrackingIntro = true
+        } else {
+            canPrepareTrackingSDKs = true
         }
     }
 
@@ -199,7 +232,7 @@ private struct AppRootView: View {
     }
 
     private var shouldPrepareTrackingSDKs: Bool {
-        didEvaluateOnboarding && !isShowingOnboarding && !Self.isStoreScreenshotMode
+        canPrepareTrackingSDKs && !isShowingOnboarding && !Self.isStoreScreenshotMode
     }
 
     private static var isStoreScreenshotMode: Bool {
