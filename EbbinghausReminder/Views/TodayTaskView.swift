@@ -2,18 +2,22 @@ import SwiftUI
 
 struct TodayTaskView: View {
     @EnvironmentObject private var taskManager: TaskManager
-    @EnvironmentObject private var subscriptionStore: SupportSubscriptionStore
+    @ObservedObject private var profileStore = UserProfileStore.shared
+    @AppStorage("hasDismissedProfileCard") private var hasDismissedProfileCard = false
     @AppStorage("taskSortOption") private var sortOptionRawValue = TaskSortOption.scheduledDate.rawValue
 
     @State private var formRoute: TaskFormRoute?
-    @State private var isShowingSettings = false
-    @State private var isShowingSupport = false
+    @State private var isShowingProfile = false
 
     var body: some View {
         VStack(spacing: 0) {
             header
 
             if overdueTasks.isEmpty && todayTasks.isEmpty {
+                if shouldShowProfileCard {
+                    profileCard
+                        .padding(.horizontal, 20)
+                }
                 emptyState
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -21,17 +25,14 @@ struct TodayTaskView: View {
                 taskList
             }
         }
+        .readableWidth()
         .background(Color("BackgroundColor").ignoresSafeArea())
         .taskUndoToast()
         .sheet(item: $formRoute) { route in
             TaskFormSheet(mode: route.mode, source: "today")
         }
-        .sheet(isPresented: $isShowingSettings) {
-            SettingsView()
-        }
-        .sheet(isPresented: $isShowingSupport) {
-            SupportDeveloperView(source: "today")
-                .environmentObject(subscriptionStore)
+        .sheet(isPresented: $isShowingProfile) {
+            UserProfileSheet(store: profileStore, source: "today_card")
         }
         .onChange(of: sortOptionRawValue) { _, newValue in
             AnalyticsService.shared.log("task_sort_changed", parameters: [
@@ -48,20 +49,7 @@ struct TodayTaskView: View {
                 .foregroundColor(Color("PrimaryColor"))
                 .accessibilityAddTraits(.isHeader)
             Spacer()
-            SupportSubscriptionButton(isPresented: $isShowingSupport, source: "today")
-            Button {
-                AnalyticsService.shared.log("settings_opened", parameters: ["source": "today"])
-                isShowingSettings = true
-            } label: {
-                Image(systemName: "gearshape")
-                    .headerIcon()
-            }
-            .accessibilityLabel("設定と使い方")
-            Button(action: addTask) {
-                Image(systemName: "plus.circle.fill")
-                    .headerIcon()
-            }
-            .accessibilityLabel("タスクを追加")
+            HeaderActions(source: "today", onAdd: addTask)
         }
         .foregroundColor(Color("PrimaryColor"))
         .padding(.leading, 20)
@@ -98,13 +86,51 @@ struct TodayTaskView: View {
             if !overdueTasks.isEmpty {
                 Label("期限切れ \(overdueTasks.count)件", systemImage: "exclamationmark.circle.fill")
                     .font(.subheadline.bold())
-                    .foregroundColor(Color("DeleteColor"))
+                    .foregroundColor(Color("OverdueTextColor"))
             }
             Spacer()
             TaskSortMenu(selection: $sortOptionRawValue)
         }
         .padding(.horizontal, 20)
         .padding(.bottom, 8)
+    }
+
+    /// 復習を1回終えた人にだけ、任意のアンケートを邪魔にならない形で案内する
+    private var shouldShowProfileCard: Bool {
+        #if DEBUG
+        if StoreScreenshotConfiguration.isEnabled { return false }
+        #endif
+        return !hasDismissedProfileCard
+            && profileStore.answeredCount == 0
+            && (!taskManager.completedTasks.isEmpty || taskManager.tasks.contains { $0.completionCount > 0 })
+    }
+
+    private var profileCard: some View {
+        HStack(spacing: 4) {
+            Button {
+                AnalyticsService.shared.log("user_profile_opened", parameters: ["source": "today_card"])
+                isShowingProfile = true
+            } label: {
+                Label("アプリ改善のため、4つの質問に答える（任意）", systemImage: "person.crop.circle")
+                    .font(.subheadline)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            Button {
+                withAnimation { hasDismissedProfileCard = true }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.footnote.bold())
+                    .foregroundColor(Color("GrayTextColor"))
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("質問の案内を閉じる")
+        }
+        .foregroundColor(Color("PrimaryColor"))
     }
 
     private var taskList: some View {
@@ -124,6 +150,13 @@ struct TodayTaskView: View {
                     }
                 }
             }
+
+            if shouldShowProfileCard {
+                Section {
+                    profileCard
+                        .listRowBackground(Color("CardBackground"))
+                }
+            }
         }
         .scrollContentBackground(.hidden)
         .background(Color("BackgroundColor"))
@@ -137,20 +170,20 @@ struct TodayTaskView: View {
             isOverdue: isOverdue,
             onEdit: { formRoute = .edit(task) },
             onComplete: { taskManager.completeTask(task, source: "today") },
+            onForget: { taskManager.markForgotten(task, source: "today") },
             onDelete: { taskManager.deleteTask(task, source: "today") }
         )
     }
 
     private var overdueTasks: [Task] {
-        let startOfToday = Calendar.current.startOfDay(for: Date())
-        return sortOption.sorted(taskManager.tasks.filter {
-            $0.scheduledDate < startOfToday
+        sortOption.sorted(taskManager.tasks.filter {
+            $0.scheduledDate < taskManager.currentDay
         })
     }
 
     private var todayTasks: [Task] {
         sortOption.sorted(taskManager.tasks.filter {
-            Calendar.current.isDateInToday($0.scheduledDate)
+            Calendar.current.isDate($0.scheduledDate, inSameDayAs: taskManager.currentDay)
         })
     }
 
@@ -184,15 +217,6 @@ struct TaskSortMenu: View {
         }
         .accessibilityLabel("並び順")
         .accessibilityValue((TaskSortOption(rawValue: selection) ?? .scheduledDate).displayName)
-    }
-}
-
-extension Image {
-    /// ヘッダー用アイコン。タップ領域を44pt以上にする。
-    func headerIcon() -> some View {
-        font(.title2)
-            .frame(minWidth: 44, minHeight: 44)
-            .contentShape(Rectangle())
     }
 }
 

@@ -16,6 +16,7 @@ struct TaskFormSheet: View {
     private let mode: Mode
     private let source: String
     private let originalTitle: String
+    private let originalDate: Date
     private let earliestDate: Date
 
     init(mode: Mode, source: String) {
@@ -26,11 +27,13 @@ struct TaskFormSheet: View {
         switch mode {
         case .add(let initialDate):
             originalTitle = ""
+            originalDate = max(initialDate, today)
             earliestDate = today
             _title = State(initialValue: "")
             _date = State(initialValue: max(initialDate, today))
         case .edit(let task):
             originalTitle = task.title
+            originalDate = task.scheduledDate
             // 期限切れタスクは元の日付のまま名前だけ直せるようにする
             earliestDate = min(Calendar.current.startOfDay(for: task.scheduledDate), today)
             _title = State(initialValue: task.title)
@@ -61,6 +64,17 @@ struct TaskFormSheet: View {
                 } footer: {
                     Text(notificationText)
                 }
+
+                if case .edit(let task) = mode, task.completionCount > 0 {
+                    Section {
+                        Button("忘れていたので、1日後からやり直す") {
+                            taskManager.markForgotten(task, source: source)
+                            dismiss()
+                        }
+                    } footer: {
+                        Text("復習の進み具合を1回目の完了直後に戻します。")
+                    }
+                }
             }
             .scrollContentBackground(.hidden)
             .background(Color("BackgroundColor").ignoresSafeArea())
@@ -78,7 +92,7 @@ struct TaskFormSheet: View {
         }
         .tint(Color("PrimaryColor"))
         .presentationDetents([.medium, .large])
-        .interactiveDismissDisabled(title != originalTitle)
+        .interactiveDismissDisabled(title != originalTitle || !Calendar.current.isDate(date, inSameDayAs: originalDate))
         .onAppear(perform: handleAppear)
     }
 

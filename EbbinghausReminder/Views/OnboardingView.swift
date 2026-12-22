@@ -4,10 +4,8 @@ struct OnboardingView: View {
     @EnvironmentObject private var taskManager: TaskManager
     @State private var page = 0
     @State private var notificationTime = Date()
-    @ObservedObject private var profileStore = UserProfileStore.shared
 
-    private let profilePage = 2
-    private let lastPage = 3
+    private let lastPage = 2
 
     let onFinish: () -> Void
 
@@ -18,9 +16,6 @@ struct OnboardingView: View {
                 if page < lastPage {
                     Button("あとで") {
                         AnalyticsService.shared.log("onboarding_skipped", parameters: ["page": page])
-                        if page == profilePage {
-                            profileStore.logSubmitted(source: "onboarding")
-                        }
                         onFinish()
                     }
                     .foregroundColor(Color("GrayTextColor"))
@@ -43,9 +38,6 @@ struct OnboardingView: View {
                 )
                 .tag(1)
 
-                profilePageView
-                    .tag(profilePage)
-
                 notificationPage
                     .tag(lastPage)
             }
@@ -55,9 +47,6 @@ struct OnboardingView: View {
             if page < lastPage {
                 Button {
                     AnalyticsService.shared.log("onboarding_next_tapped", parameters: ["from_page": page])
-                    if page == profilePage {
-                        profileStore.logSubmitted(source: "onboarding")
-                    }
                     withAnimation { page += 1 }
                 } label: {
                     Text("次へ").frame(maxWidth: .infinity)
@@ -69,6 +58,7 @@ struct OnboardingView: View {
                 VStack(spacing: 12) {
                     Button {
                         taskManager.updateNotificationTime(to: notificationTime, source: "onboarding")
+                        taskManager.requestNotificationPermission(source: "onboarding")
                         AnalyticsService.shared.log("onboarding_completed", parameters: [
                             "notification_choice": "enabled"
                         ])
@@ -82,6 +72,7 @@ struct OnboardingView: View {
                     .controlSize(.large)
 
                     Button("通知なしで始める") {
+                        taskManager.declineNotifications()
                         AnalyticsService.shared.log("onboarding_completed", parameters: [
                             "notification_choice": "disabled"
                         ])
@@ -94,6 +85,7 @@ struct OnboardingView: View {
         }
         .padding(.horizontal, 28)
         .padding(.vertical, 24)
+        .readableWidth(520)
         .background(Color("BackgroundColor").ignoresSafeArea())
         .onAppear {
             notificationTime = taskManager.preferredNotificationTime
@@ -102,26 +94,6 @@ struct OnboardingView: View {
         .onChange(of: page) { _, newPage in
             AnalyticsService.shared.log("onboarding_page_viewed", parameters: ["page": newPage + 1])
             AnalyticsService.shared.screen("onboarding_\(newPage + 1)")
-        }
-    }
-
-    private var profilePageView: some View {
-        OnboardingScrollPage(spacing: 20) {
-            Image(systemName: "person.crop.circle.badge.questionmark")
-                .font(.system(size: 60))
-                .foregroundStyle(Color("PrimaryColor"))
-
-            Text("あなたについて")
-                .font(.largeTitle.bold())
-                .multilineTextAlignment(.center)
-                .foregroundColor(Color("TextColor"))
-
-            Text("アプリ改善の参考にします。回答は任意で、あとから歯車ボタンで変更できます。")
-                .font(.body)
-                .multilineTextAlignment(.center)
-                .foregroundColor(Color("GrayTextColor"))
-
-            UserProfileFields(store: profileStore)
         }
     }
 
@@ -136,7 +108,7 @@ struct OnboardingView: View {
                 .multilineTextAlignment(.center)
                 .foregroundColor(Color("TextColor"))
 
-            Text("復習しやすい時刻に、まとめてお知らせします。時刻はあとから歯車ボタンで変更できます。")
+            Text("復習がある日に、1日1回まとめてお知らせします。時刻はあとから歯車ボタンで変更できます。")
                 .font(.body)
                 .multilineTextAlignment(.center)
                 .foregroundColor(Color("GrayTextColor"))

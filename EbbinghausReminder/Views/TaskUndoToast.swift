@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 完了・削除の直後に、次の復習日と「取り消す」を示す。
+/// 完了・やり直し・削除の直後に、次の復習日と「取り消す」を示す。
 private struct TaskUndoToast: View {
     @EnvironmentObject private var taskManager: TaskManager
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -26,7 +26,7 @@ private struct TaskUndoToast: View {
                     .font(.subheadline.bold())
                     .foregroundColor(Color("CardBackground"))
                     .fixedSize(horizontal: false, vertical: true)
-                if action.kind == .completed {
+                if action.kind != .deleted {
                     ReviewProgressTrack(
                         completedCount: filledCount,
                         dotSize: 9,
@@ -64,6 +64,8 @@ private struct TaskUndoToast: View {
     private var icon: String {
         switch action.kind {
         case .deleted: return "trash"
+        case .forgotten: return "arrow.uturn.backward.circle.fill"
+        case .restarted: return "arrow.counterclockwise.circle.fill"
         case .completed: return action.isFullyCompleted ? "trophy.fill" : "checkmark.circle.fill"
         }
     }

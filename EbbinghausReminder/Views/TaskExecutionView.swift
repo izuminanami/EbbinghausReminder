@@ -2,11 +2,9 @@ import SwiftUI
 
 struct TaskExecutionView: View {
     @EnvironmentObject private var taskManager: TaskManager
-    @EnvironmentObject private var subscriptionStore: SupportSubscriptionStore
     @AppStorage("taskSortOption") private var sortOptionRawValue = TaskSortOption.scheduledDate.rawValue
 
     @State private var isShowingCompleted = false
-    @State private var isShowingSupport = false
     @State private var formRoute: TaskFormRoute?
 
     var body: some View {
@@ -21,14 +19,11 @@ struct TaskExecutionView: View {
                 taskList
             }
         }
+        .readableWidth()
         .background(Color("BackgroundColor").ignoresSafeArea())
         .taskUndoToast()
         .sheet(item: $formRoute) { route in
             TaskFormSheet(mode: route.mode, source: "task_list")
-        }
-        .sheet(isPresented: $isShowingSupport) {
-            SupportDeveloperView(source: "task_list")
-                .environmentObject(subscriptionStore)
         }
         .onChange(of: sortOptionRawValue) { _, newValue in
             AnalyticsService.shared.log("task_sort_changed", parameters: [
@@ -63,12 +58,7 @@ struct TaskExecutionView: View {
 
             Spacer()
 
-            SupportSubscriptionButton(isPresented: $isShowingSupport, source: "task_list")
-            Button(action: addTask) {
-                Image(systemName: "plus.circle.fill")
-                    .headerIcon()
-            }
-            .accessibilityLabel("タスクを追加")
+            HeaderActions(source: "task_list", onAdd: addTask)
         }
         .foregroundColor(Color("PrimaryColor"))
         .padding(.leading, 20)
@@ -119,10 +109,12 @@ struct TaskExecutionView: View {
                     task: task,
                     dateText: task.scheduledDate.formatted(.dateTime.year().month().day()),
                     isOverdue: !isShowingCompleted
-                        && task.scheduledDate < Calendar.current.startOfDay(for: Date()),
+                        && task.scheduledDate < taskManager.currentDay,
                     isCompleted: isShowingCompleted,
                     onEdit: { formRoute = .edit(task) },
                     onComplete: { taskManager.completeTask(task, source: "task_list") },
+                    onForget: { taskManager.markForgotten(task, source: "task_list") },
+                    onRestart: { taskManager.restartTask(task, source: "task_list") },
                     onDelete: { taskManager.deleteTask(task, source: "task_list") }
                 )
             }

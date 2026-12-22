@@ -140,7 +140,7 @@ struct SupportDeveloperView: View {
             if let errorMessage = subscriptionStore.errorMessage {
                 Text(errorMessage)
                     .font(.footnote)
-                    .foregroundColor(Color("DeleteColor"))
+                    .foregroundColor(Color("OverdueTextColor"))
                     .multilineTextAlignment(.center)
             }
         }

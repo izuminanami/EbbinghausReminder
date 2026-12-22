@@ -36,8 +36,14 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
         AnalyticsService.shared.log("notification_opened", parameters: [
             "action": response.actionIdentifier == UNNotificationDefaultActionIdentifier ? "default" : "other"
         ])
+        NotificationCenter.default.post(name: .openTodayTab, object: nil)
         completionHandler()
     }
+}
+
+extension Notification.Name {
+    /// 復習の通知を開いたときに「今日のタスク」タブへ移動する
+    static let openTodayTab = Notification.Name("openTodayTab")
 }
 
 @main
@@ -74,6 +80,9 @@ private struct AppRootView: View {
     @State private var didEvaluateOnboarding = false
     @State private var isShowingTrackingIntro = false
     @State private var canPrepareTrackingSDKs = false
+    /// 初回は使い始めるまで広告の確認を待つ
+    @State private var isTrackingFlowPending = false
+    @State private var wasInBackground = false
     @State private var selectedTab = Self.initialTab
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.requestReview) private var requestReview
@@ -113,9 +122,10 @@ private struct AppRootView: View {
         }
         .ignoresSafeArea(.keyboard)
         .background(Color("BackgroundColor").ignoresSafeArea())
-        .fullScreenCover(isPresented: $isShowingOnboarding, onDismiss: beginTrackingFlow) {
+        .fullScreenCover(isPresented: $isShowingOnboarding) {
             OnboardingView {
                 hasCompletedOnboarding = true
+                isTrackingFlowPending = true
                 isShowingOnboarding = false
             }
             .environmentObject(taskManager)
@@ -125,8 +135,29 @@ private struct AppRootView: View {
             TrackingIntroView { isShowingTrackingIntro = false }
         }
         .onAppear(perform: evaluateOnboarding)
-        .sensoryFeedback(trigger: taskManager.undoAction?.id) { _, newID in
-            newID != nil && taskManager.undoAction?.kind == .completed ? .success : nil
+        .sensoryFeedback(trigger: taskManager.undoHistory.count) { oldCount, newCount in
+            newCount > oldCount && taskManager.undoAction?.kind == .completed ? .success : nil
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .openTodayTab)) { _ in
+            selectedTab = 0
+        }
+        .onReceive(
+            NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)
+        ) { _ in
+            taskManager.refreshCurrentDay()
+        }
+        .onChange(of: taskManager.tasks.count) { oldCount, newCount in
+            guard isTrackingFlowPending, newCount > oldCount else { return }
+            _Concurrency.Task { await beginTrackingFlowAfterFirstTask() }
+        }
+        .onChange(of: trackingAuthorization.areSDKsReady) { _, isReady in
+            // SDKの準備前に設定した属性は送られないため、ここで送り直す
+            guard isReady else { return }
+            UserProfileStore.shared.applyToAnalytics()
+            AnalyticsService.shared.setUserProperty(
+                hasCompletedOnboarding ? "completed" : "not_completed",
+                forName: "onboarding_status"
+            )
         }
         .task(id: taskManager.undoAction?.id) {
             guard let action = taskManager.undoAction else { return }
@@ -155,6 +186,13 @@ private struct AppRootView: View {
             AnalyticsService.shared.log("app_lifecycle_changed", parameters: [
                 "phase": Self.scenePhaseName(newPhase)
             ])
+            if newPhase == .background {
+                wasInBackground = true
+            } else if newPhase == .active {
+                taskManager.refreshCurrentDay()
+                if wasInBackground && isTrackingFlowPending { beginTrackingFlow() }
+                wasInBackground = false
+            }
         }
         .onOpenURL { url in
             guard url.scheme == "ebbinghausreminder" else { return }
@@ -205,8 +243,23 @@ private struct AppRootView: View {
         }
     }
 
+    /// 最初のタスクを追加したあと、通知の許可と重ならないときだけ始める。
+    /// 重なるときは、次にアプリへ戻ったときか次回の起動に回す。
+    @MainActor
+    private func beginTrackingFlowAfterFirstTask() async {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        let willAskNotifications = settings.authorizationStatus == .notDetermined
+            && !taskManager.hasDeclinedNotifications
+        guard !willAskNotifications else { return }
+        // 追加シートが閉じ、一覧に載ったことを見せてから表示する
+        try? await _Concurrency.Task.sleep(for: .seconds(1.5))
+        guard isTrackingFlowPending else { return }
+        beginTrackingFlow()
+    }
+
     /// 許可ダイアログの前に、何のための確認かを説明する
     private func beginTrackingFlow() {
+        isTrackingFlowPending = false
         if trackingAuthorization.needsAuthorizationRequest {
             isShowingTrackingIntro = true
         } else {

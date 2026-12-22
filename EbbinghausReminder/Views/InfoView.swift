@@ -19,7 +19,9 @@ struct InfoView: View {
 
             Section("便利な操作") {
                 InfoRow(icon: "hand.tap", text: "タスクをタップで編集、左スワイプで削除")
-                InfoRow(icon: "arrow.uturn.backward", text: "完了・削除の直後は「取り消す」で元に戻せます")
+                InfoRow(icon: "arrow.uturn.backward", text: "覚えていなかったら、右スワイプの「忘れていた」で1日後からやり直し")
+                InfoRow(icon: "arrow.counterclockwise", text: "完了したタスクは「復習中のタスク ⌄」から開いて、もう一度復習できます")
+                InfoRow(icon: "clock.arrow.circlepath", text: "完了・やり直し・削除の直後は「取り消す」で元に戻せます")
                 InfoRow(icon: "arrow.up.arrow.down", text: "復習日・登録日・名前で並べ替え")
                 InfoRow(icon: "calendar", text: "予定マーク付きカレンダーで日程を確認")
             }

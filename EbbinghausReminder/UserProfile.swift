@@ -147,7 +147,7 @@ final class UserProfileStore: ObservableObject {
     }
 }
 
-/// オンボーディングと設定で共用する回答フォーム。
+/// 回答フォーム。
 struct UserProfileFields: View {
     @ObservedObject var store: UserProfileStore
 
@@ -182,9 +182,10 @@ struct UserProfileFields: View {
     }
 }
 
-/// 設定画面から開く回答・変更用シート。
+/// 設定と「今日のタスク」の案内から開く回答・変更用シート。
 struct UserProfileSheet: View {
     @ObservedObject var store: UserProfileStore
+    var source = "settings"
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -208,6 +209,6 @@ struct UserProfileSheet: View {
             }
         }
         .onAppear { AnalyticsService.shared.screen("user_profile") }
-        .onDisappear { store.logSubmitted(source: "settings") }
+        .onDisappear { store.logSubmitted(source: source) }
     }
 }

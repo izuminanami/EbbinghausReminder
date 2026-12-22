@@ -3,17 +3,36 @@ import UserNotifications
 
 struct SettingsView: View {
     @EnvironmentObject private var taskManager: TaskManager
+    @EnvironmentObject private var subscriptionStore: SupportSubscriptionStore
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dismiss) private var dismiss
     @State private var notificationTime = Date()
     @State private var notificationStatus: UNAuthorizationStatus?
     @State private var isShowingProfile = false
+    @State private var isShowingSupport = false
+    @State private var hasLoadedTime = false
     @ObservedObject private var profileStore = UserProfileStore.shared
 
     var body: some View {
         NavigationStack {
             Form {
                 notificationSection
+
+                if !subscriptionStore.isSubscribed {
+                    Section {
+                        Button {
+                            AnalyticsService.shared.log("support_button_tapped", parameters: ["source": "settings"])
+                            isShowingSupport = true
+                        } label: {
+                            Label {
+                                Text("広告を削除（月額サポーター）")
+                                    .foregroundColor(Color("TextColor"))
+                            } icon: {
+                                Image(systemName: "crown")
+                            }
+                        }
+                    }
+                }
 
                 Section {
                     NavigationLink {
@@ -57,8 +76,20 @@ struct SettingsView: View {
         .sheet(isPresented: $isShowingProfile) {
             UserProfileSheet(store: profileStore)
         }
+        .sheet(isPresented: $isShowingSupport) {
+            SupportDeveloperView(source: "settings")
+                .environmentObject(subscriptionStore)
+        }
+        // 選び終えたら保存し、すぐ閉じた場合も取りこぼさない
+        .task(id: notificationTime) {
+            try? await _Concurrency.Task.sleep(for: .seconds(0.8))
+            guard !_Concurrency.Task.isCancelled else { return }
+            saveTimeIfNeeded()
+        }
+        .onDisappear(perform: saveTimeIfNeeded)
         .onAppear {
             notificationTime = taskManager.preferredNotificationTime
+            hasLoadedTime = true
             refreshNotificationStatus()
             AnalyticsService.shared.screen("settings")
         }
@@ -78,6 +109,10 @@ struct SettingsView: View {
                         AnalyticsService.shared.log("system_notification_settings_opened")
                         UIApplication.shared.open(url)
                     }
+                } else if notificationStatus == .notDetermined {
+                    Button("オンにする") {
+                        taskManager.requestNotificationPermission(source: "settings")
+                    }
                 }
             } label: {
                 Label {
@@ -94,15 +129,16 @@ struct SettingsView: View {
                 displayedComponents: .hourAndMinute
             )
 
-            Button(isTimeChanged ? "時刻を保存" : "保存済み") {
-                taskManager.updateNotificationTime(to: notificationTime, source: "settings")
-            }
-            .disabled(!isTimeChanged)
         } header: {
             Text("復習の通知")
         } footer: {
-            Text("保存すると、復習中のタスクの通知がすべてこの時刻に変わります。")
+            Text("復習がある日に、1日1回まとめてお知らせします。変更は自動で保存されます。")
         }
+    }
+
+    private func saveTimeIfNeeded() {
+        guard hasLoadedTime, isTimeChanged else { return }
+        taskManager.updateNotificationTime(to: notificationTime, source: "settings")
     }
 
     private var isTimeChanged: Bool {
@@ -118,7 +154,7 @@ struct SettingsView: View {
         case .denied:
             return "通知がオフです"
         case .notDetermined:
-            return "最初のタスク追加時に確認します"
+            return "通知は未設定です"
         case nil:
             return "通知の状態を確認中"
         @unknown default:

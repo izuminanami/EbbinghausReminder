@@ -1,10 +1,14 @@
 import Foundation
 import UserNotifications
 
-/// 直前の完了・削除を取り消すための情報。
+/// 直前の完了・やり直し・削除を取り消すための情報。
 struct TaskUndoAction: Identifiable {
     enum Kind {
         case completed
+        /// 忘れていたため1日後からやり直す
+        case forgotten
+        /// 完了したタスクをもう一度始める
+        case restarted
         case deleted
     }
 
@@ -21,10 +25,15 @@ struct TaskUndoAction: Identifiable {
     var isFullyCompleted: Bool { kind == .completed && nextDate == nil }
 
     var message: String {
-        guard kind == .completed else { return "「\(task.title)」を削除しました" }
+        switch kind {
+        case .deleted: return "「\(task.title)」を削除しました"
+        case .restarted: return "今日の復習に戻しました"
+        case .completed, .forgotten: break
+        }
         guard let nextDate else { return "4回の復習を達成しました！" }
 
         let dateText = nextDate.formatted(.dateTime.month().day())
+        if kind == .forgotten { return "明日もう一度（\(dateText)）" }
         switch completionCount {
         case 1: return "次の復習は明日（\(dateText)）"
         case 2: return "次の復習は1週間後（\(dateText)）"
@@ -40,7 +49,10 @@ final class TaskManager: ObservableObject {
     @Published private(set) var notificationMinute: Int
     /// 値が変わったら、画面側でApp Storeのレビュー依頼を表示する
     @Published private(set) var reviewRequestCount = 0
-    @Published private(set) var undoAction: TaskUndoAction?
+    /// 取り消せる操作。続けて操作したときは新しいものから順に戻せる
+    @Published private(set) var undoHistory: [TaskUndoAction] = []
+    /// 今日の0時。日付が変わったら更新し、「今日」に依存する画面を描き直す
+    @Published private(set) var currentDay = Calendar.current.startOfDay(for: Date())
 
     private let tasksKey = "tasks"
     private let completedTasksKey = "completedTasks"
@@ -49,6 +61,9 @@ final class TaskManager: ObservableObject {
     private let reviewCompletionCountKey = "reviewPromptCompletionCount"
     private let reviewPromptVersionKey = "reviewPromptLastVersion"
     private let reviewPromptThreshold = 5
+    private let declinedNotificationsKey = "declinedNotificationsInOnboarding"
+    /// iOSが保持できる予約通知は64件まで
+    private let maxScheduledNotificationDays = 60
 
     init() {
         let defaults = UserDefaults.standard
@@ -64,6 +79,15 @@ final class TaskManager: ObservableObject {
 
         loadTasks()
         updateAnalyticsProperties()
+        // 以前のバージョンが予約したタスクごとの通知も、1日1通に置き換える
+        rescheduleNotifications()
+    }
+
+    var undoAction: TaskUndoAction? { undoHistory.last }
+
+    func refreshCurrentDay() {
+        let today = Calendar.current.startOfDay(for: Date())
+        if today != currentDay { currentDay = today }
     }
 
     var preferredNotificationTime: Date {
@@ -93,9 +117,11 @@ final class TaskManager: ObservableObject {
             ),
             "active_task_count": tasks.count
         ])
-        requestNotificationPermissionIfNeeded { [weak self] isAuthorized in
-            guard isAuthorized else { return }
-            self?.scheduleNotification(for: task)
+        if hasDeclinedNotifications {
+            // オンボーディングで「通知なし」を選んだ人には、設定から有効にするまで尋ねない
+            rescheduleNotifications()
+        } else {
+            requestNotificationPermission()
         }
     }
 
@@ -103,7 +129,7 @@ final class TaskManager: ObservableObject {
         guard let index = tasks.firstIndex(where: { $0.id == task.id }) else { return }
 
         // 編集後に古い内容へ戻さない
-        if undoAction?.task.id == task.id { undoAction = nil }
+        undoHistory.removeAll { $0.task.id == task.id }
 
         let titleChanged = tasks[index].title != title
         let oldDay = Calendar.current.startOfDay(for: tasks[index].scheduledDate)
@@ -124,8 +150,7 @@ final class TaskManager: ObservableObject {
             )
         ])
 
-        removeNotification(for: task)
-        scheduleNotificationIfAuthorized(for: updatedTask)
+        rescheduleNotifications()
     }
 
     func updateNotificationTime(to date: Date, source: String = "unknown") {
@@ -149,19 +174,24 @@ final class TaskManager: ObservableObject {
             "rescheduled_task_count": tasks.count
         ])
 
-        let identifiers = tasks.map { $0.id.uuidString }
-        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: identifiers)
-        requestNotificationPermissionIfNeeded { [weak self] isAuthorized in
+        rescheduleNotifications()
+    }
+
+    /// 通知の許可を求め、許可されたら予約する
+    func requestNotificationPermission(source: String = "task_action") {
+        UserDefaults.standard.removeObject(forKey: declinedNotificationsKey)
+        requestNotificationPermissionIfNeeded(source: source) { [weak self] isAuthorized in
             guard isAuthorized else { return }
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.tasks.forEach { self.scheduleNotification(for: $0) }
-            }
+            self?.rescheduleNotifications()
         }
     }
 
-    func requestNotificationPermission(source: String = "unknown") {
-        requestNotificationPermissionIfNeeded(source: source) { _ in }
+    var hasDeclinedNotifications: Bool {
+        UserDefaults.standard.bool(forKey: declinedNotificationsKey)
+    }
+
+    func declineNotifications() {
+        UserDefaults.standard.set(true, forKey: declinedNotificationsKey)
     }
 
     func completeTask(_ task: Task, source: String = "unknown") {
@@ -169,7 +199,6 @@ final class TaskManager: ObservableObject {
 
         let originalTask = tasks[index]
         let wasOverdue = tasks[index].scheduledDate < Calendar.current.startOfDay(for: Date())
-        removeNotification(for: task)
         let nextCompletionCount = tasks[index].completionCount + 1
         let fullyCompleted = nextCompletionCount >= 4
         var nextReviewDate: Date?
@@ -203,18 +232,18 @@ final class TaskManager: ObservableObject {
             ) ?? Date()
             tasks[index].scheduledDate = applyingPreferredTime(to: nextDate)
             nextReviewDate = tasks[index].scheduledDate
-            scheduleNotificationIfAuthorized(for: tasks[index])
         }
 
-        undoAction = TaskUndoAction(
+        recordUndo(TaskUndoAction(
             kind: .completed,
             task: originalTask,
             index: index,
             wasInCompletedList: false,
             completionCount: nextCompletionCount,
             nextDate: nextReviewDate
-        )
+        ))
         saveTasks()
+        rescheduleNotifications()
         AnalyticsService.shared.log("task_completed", parameters: [
             "source": source,
             "review_number": nextCompletionCount,
@@ -227,6 +256,53 @@ final class TaskManager: ObservableObject {
             "completed_task_count": completedTasks.count
         ])
         requestReviewIfAppropriate()
+    }
+
+    /// 覚えていなかったタスクを、1日後の復習からやり直す
+    func markForgotten(_ task: Task, source: String = "unknown") {
+        guard let index = tasks.firstIndex(where: { $0.id == task.id }) else { return }
+        let originalTask = tasks[index]
+        let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date()
+        tasks[index].stage = .oneDayLater
+        tasks[index].completionCount = 1
+        tasks[index].scheduledDate = applyingPreferredTime(to: tomorrow)
+
+        recordUndo(TaskUndoAction(
+            kind: .forgotten,
+            task: originalTask,
+            index: index,
+            wasInCompletedList: false,
+            completionCount: 1,
+            nextDate: tasks[index].scheduledDate
+        ))
+        saveTasks()
+        rescheduleNotifications()
+        AnalyticsService.shared.log("task_forgotten", parameters: [
+            "source": source,
+            "review_number": originalTask.completionCount + 1
+        ])
+    }
+
+    /// 完了したタスクを、今日の1回目の復習として始め直す
+    func restartTask(_ task: Task, source: String = "unknown") {
+        guard let index = completedTasks.firstIndex(where: { $0.id == task.id }) else { return }
+        let originalTask = completedTasks.remove(at: index)
+        var restartedTask = originalTask
+        restartedTask.stage = .oneHourLater
+        restartedTask.completionCount = 0
+        restartedTask.scheduledDate = applyingPreferredTime(to: Date())
+        tasks.append(restartedTask)
+
+        recordUndo(TaskUndoAction(
+            kind: .restarted,
+            task: originalTask,
+            index: index,
+            wasInCompletedList: true,
+            completionCount: 0
+        ))
+        saveTasks()
+        rescheduleNotifications()
+        AnalyticsService.shared.log("task_restarted", parameters: ["source": source])
     }
 
     /// 復習を一定回数完了したユーザーに、バージョンごとに1回だけレビューを依頼する
@@ -250,17 +326,17 @@ final class TaskManager: ObservableObject {
         let activeIndex = tasks.firstIndex { $0.id == task.id }
         guard let index = activeIndex ?? completedTasks.firstIndex(where: { $0.id == task.id }) else { return }
         let list = activeIndex != nil ? "active" : "completed"
-        undoAction = TaskUndoAction(
+        recordUndo(TaskUndoAction(
             kind: .deleted,
             task: activeIndex != nil ? tasks[index] : completedTasks[index],
             index: index,
             wasInCompletedList: activeIndex == nil,
             completionCount: task.completionCount
-        )
-        removeNotification(for: task)
+        ))
         tasks.removeAll { $0.id == task.id }
         completedTasks.removeAll { $0.id == task.id }
         saveTasks()
+        rescheduleNotifications()
         AnalyticsService.shared.log("task_deleted", parameters: [
             "source": source,
             "list": list,
@@ -268,10 +344,9 @@ final class TaskManager: ObservableObject {
         ])
     }
 
-    /// 直前の完了・削除を取り消し、通知も元の予定へ戻す
+    /// 直前の操作を取り消し、通知も元の予定へ戻す
     func undoLastAction() {
-        guard let action = undoAction else { return }
-        undoAction = nil
+        guard let action = undoHistory.popLast() else { return }
 
         tasks.removeAll { $0.id == action.task.id }
         completedTasks.removeAll { $0.id == action.task.id }
@@ -281,8 +356,6 @@ final class TaskManager: ObservableObject {
             var task = action.task
             task.scheduledDate = applyingPreferredTime(to: task.scheduledDate)
             tasks.insert(task, at: min(action.index, tasks.count))
-            removeNotification(for: task)
-            scheduleNotificationIfAuthorized(for: task)
         }
 
         if action.kind == .completed {
@@ -291,14 +364,19 @@ final class TaskManager: ObservableObject {
             defaults.set(max(count - 1, 0), forKey: reviewCompletionCountKey)
         }
         saveTasks()
+        rescheduleNotifications()
         AnalyticsService.shared.log("task_action_undone", parameters: [
-            "action": action.kind == .completed ? "completed" : "deleted",
+            "action": String(describing: action.kind),
             "review_number": action.task.completionCount + 1
         ])
     }
 
     func dismissUndo() {
-        undoAction = nil
+        undoHistory.removeAll()
+    }
+
+    private func recordUndo(_ action: TaskUndoAction) {
+        undoHistory.append(action)
     }
 
     private func applyingPreferredTime(to date: Date) -> Date {
@@ -345,67 +423,82 @@ final class TaskManager: ObservableObject {
         }
     }
 
-    private func scheduleNotificationIfAuthorized(for task: Task) {
-        UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in
-            guard [.authorized, .provisional, .ephemeral].contains(settings.authorizationStatus) else {
-                return
-            }
-            self?.scheduleNotification(for: task)
-        }
-    }
+    /// 復習がある日ごとに1通だけ、その日の件数をまとめて予約し直す
+    private func rescheduleNotifications() {
+        #if DEBUG
+        if StoreScreenshotConfiguration.isEnabled { return }
+        #endif
 
-    private func scheduleNotification(for task: Task) {
-        guard task.scheduledDate > Date() else {
-            AnalyticsService.shared.log("notification_schedule_skipped", parameters: [
-                "reason": "past_date",
-                "review_number": task.completionCount + 1
-            ])
-            return
-        }
-
-        let content = UNMutableNotificationContent()
-        content.title = "復習の時間です"
-        content.body = task.title
-        content.sound = .default
-
-        let dateComponents = Calendar.current.dateComponents(
-            [.year, .month, .day, .hour, .minute],
-            from: task.scheduledDate
-        )
-        let trigger = UNCalendarNotificationTrigger(dateMatching: dateComponents, repeats: false)
-        let request = UNNotificationRequest(
-            identifier: task.id.uuidString,
-            content: content,
-            trigger: trigger
-        )
-
-        UNUserNotificationCenter.current().add(request) { error in
-            if let error {
-                AnalyticsService.shared.record(error, context: "notification_schedule", extra: [
-                    "review_number": task.completionCount + 1
-                ])
-                AnalyticsService.shared.log("notification_schedule_failed", parameters: [
-                    "review_number": task.completionCount + 1
-                ])
-            } else {
-                AnalyticsService.shared.log("notification_scheduled", parameters: [
-                    "review_number": task.completionCount + 1,
-                    "scheduled_day_bucket": AnalyticsService.dayOffsetBucket(
-                        AnalyticsService.dayOffset(from: task.scheduledDate)
-                    )
-                ])
-            }
-        }
-    }
-
-    private func removeNotification(for task: Task) {
-        let identifiers = [task.id.uuidString]
         let center = UNUserNotificationCenter.current()
-        center.removePendingNotificationRequests(withIdentifiers: identifiers)
-        center.removeDeliveredNotifications(withIdentifiers: identifiers)
+        center.getNotificationSettings { [weak self] settings in
+            // 続けて呼ばれても必ず最新のタスクで予約するよう、メインスレッドで読み直す
+            DispatchQueue.main.async {
+                guard let self else { return }
+                center.removeAllPendingNotificationRequests()
+
+                let endOfToday = Calendar.current.date(byAdding: .day, value: 1, to: self.currentDay) ?? Date()
+                if !self.tasks.contains(where: { $0.scheduledDate < endOfToday }) {
+                    center.removeAllDeliveredNotifications()
+                }
+
+                guard [.authorized, .provisional, .ephemeral].contains(settings.authorizationStatus) else {
+                    return
+                }
+                let requests = self.dailyNotificationRequests()
+                for request in requests {
+                    center.add(request) { error in
+                        guard let error else { return }
+                        AnalyticsService.shared.record(error, context: "notification_schedule")
+                        AnalyticsService.shared.log("notification_schedule_failed")
+                    }
+                }
+                AnalyticsService.shared.log("notification_scheduled", parameters: [
+                    "scheduled_day_count": requests.count
+                ])
+            }
+        }
+    }
+
+    private func dailyNotificationRequests(now: Date = Date()) -> [UNNotificationRequest] {
+        let calendar = Calendar.current
+        let tasksByDay = Dictionary(grouping: tasks.filter { $0.scheduledDate > now }) {
+            calendar.startOfDay(for: $0.scheduledDate)
+        }
+
+        return tasksByDay.keys.sorted().prefix(maxScheduledNotificationDays).compactMap { day in
+            guard let dayTasks = tasksByDay[day]?.sorted(by: { $0.createdAt < $1.createdAt }),
+                  let first = dayTasks.first else { return nil }
+
+            let content = UNMutableNotificationContent()
+            content.sound = .default
+            if dayTasks.count == 1 {
+                content.title = "復習の時間です"
+                content.body = first.title
+            } else {
+                content.title = "今日の復習は\(dayTasks.count)件です"
+                let names = dayTasks.prefix(2).map { "「\($0.title)」" }.joined()
+                let rest = dayTasks.count - 2
+                content.body = rest > 0 ? "\(names)ほか\(rest)件" : names
+            }
+
+            let components = calendar.dateComponents(
+                [.year, .month, .day, .hour, .minute],
+                from: first.scheduledDate
+            )
+            return UNNotificationRequest(
+                identifier: "daily-review-\(components.year ?? 0)-\(components.month ?? 0)-\(components.day ?? 0)",
+                content: content,
+                trigger: UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
+            )
+        }
     }
 
     private func saveTasks() {
+        #if DEBUG
+        // 撮影用のサンプルで本来のデータを上書きしない
+        if StoreScreenshotConfiguration.isEnabled { return }
+        #endif
+
         let encoder = JSONEncoder()
         do {
             let tasksData = try encoder.encode(tasks)

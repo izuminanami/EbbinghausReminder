@@ -2,10 +2,8 @@ import SwiftUI
 
 struct TaskCalendarView: View {
     @EnvironmentObject private var taskManager: TaskManager
-    @EnvironmentObject private var subscriptionStore: SupportSubscriptionStore
     @State private var selectedDate = Date()
     @State private var displayedMonth = Date()
-    @State private var isShowingSupport = false
     @State private var formRoute: TaskFormRoute?
 
     private let calendar = Calendar.current
@@ -28,14 +26,17 @@ struct TaskCalendarView: View {
             .listStyle(.insetGrouped)
             .contentMargins(.top, 0, for: .scrollContent)
         }
+        .readableWidth()
         .background(Color("BackgroundColor").ignoresSafeArea())
         .taskUndoToast()
+        .onChange(of: taskManager.currentDay) { oldDay, newDay in
+            // 昨日の「今日」を選んだままにしない
+            guard calendar.isDate(selectedDate, inSameDayAs: oldDay) else { return }
+            selectedDate = newDay
+            displayedMonth = newDay
+        }
         .sheet(item: $formRoute) { route in
             TaskFormSheet(mode: route.mode, source: "calendar")
-        }
-        .sheet(isPresented: $isShowingSupport) {
-            SupportDeveloperView(source: "calendar")
-                .environmentObject(subscriptionStore)
         }
     }
 
@@ -46,7 +47,6 @@ struct TaskCalendarView: View {
                 .foregroundColor(Color("PrimaryColor"))
                 .accessibilityAddTraits(.isHeader)
             Spacer()
-            SupportSubscriptionButton(isPresented: $isShowingSupport, source: "calendar")
             Button(action: goToToday) {
                 Text("今日")
                     .font(.subheadline.bold())
@@ -54,11 +54,7 @@ struct TaskCalendarView: View {
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("今日の日付へ移動")
-            Button(action: addTask) {
-                Image(systemName: "plus.circle.fill")
-                    .headerIcon()
-            }
-            .accessibilityLabel("タスクを追加")
+            HeaderActions(source: "calendar", onAdd: addTask)
         }
         .foregroundColor(Color("PrimaryColor"))
         .padding(.leading, 20)
@@ -115,7 +111,7 @@ struct TaskCalendarView: View {
 
     private func calendarDay(_ date: Date) -> some View {
         let isSelected = calendar.isDate(date, inSameDayAs: selectedDate)
-        let isToday = calendar.isDateInToday(date)
+        let isToday = calendar.isDate(date, inSameDayAs: taskManager.currentDay)
         let hasTasks = taskManager.tasks.contains {
             calendar.isDate($0.scheduledDate, inSameDayAs: date)
         }
@@ -152,7 +148,7 @@ struct TaskCalendarView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(accessibilityLabel(for: date, hasTasks: hasTasks))
+        .accessibilityLabel(accessibilityLabel(for: date, isToday: isToday, hasTasks: hasTasks))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
@@ -162,7 +158,7 @@ struct TaskCalendarView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("この日の復習はありません")
                         .foregroundColor(Color("GrayTextColor"))
-                    if selectedDate >= calendar.startOfDay(for: Date()) {
+                    if selectedDate >= taskManager.currentDay {
                         Button("この日にタスクを追加", action: addTask)
                             .buttonStyle(.borderless)
                             .foregroundColor(Color("PrimaryColor"))
@@ -176,6 +172,7 @@ struct TaskCalendarView: View {
                         task: task,
                         onEdit: { formRoute = .edit(task) },
                         onComplete: { taskManager.completeTask(task, source: "calendar") },
+                        onForget: { taskManager.markForgotten(task, source: "calendar") },
                         onDelete: { taskManager.deleteTask(task, source: "calendar") }
                     )
                 }
@@ -251,8 +248,8 @@ struct TaskCalendarView: View {
         formRoute = .add(selectedDate)
     }
 
-    private func accessibilityLabel(for date: Date, hasTasks: Bool) -> String {
-        let dateText = date.formatted(.dateTime.year().month().day())
+    private func accessibilityLabel(for date: Date, isToday: Bool, hasTasks: Bool) -> String {
+        let dateText = (isToday ? "今日、" : "") + date.formatted(.dateTime.year().month().day())
         return hasTasks ? "\(dateText)、復習予定あり" : dateText
     }
 }
