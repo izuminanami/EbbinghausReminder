@@ -18,6 +18,11 @@ final class TrackingAuthorizationManager: ObservableObject {
         launchSource = source
     }
 
+    /// まだトラッキング許可を尋ねていないか
+    var needsAuthorizationRequest: Bool {
+        ATTrackingManager.trackingAuthorizationStatus == .notDetermined
+    }
+
     func prepareSDKs() async {
         guard !areSDKsReady, !isPreparing else { return }
         isPreparing = true

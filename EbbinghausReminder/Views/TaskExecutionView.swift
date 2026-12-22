@@ -2,58 +2,28 @@ import SwiftUI
 
 struct TaskExecutionView: View {
     @EnvironmentObject private var taskManager: TaskManager
-    @EnvironmentObject private var subscriptionStore: SupportSubscriptionStore
     @AppStorage("taskSortOption") private var sortOptionRawValue = TaskSortOption.scheduledDate.rawValue
 
     @State private var isShowingCompleted = false
-    @State private var isAddingTask = false
-    @State private var isShowingSupport = false
-    @State private var editingTask: Task?
+    @State private var formRoute: TaskFormRoute?
 
     var body: some View {
-        ZStack {
-            VStack(spacing: 0) {
-                header
+        VStack(spacing: 0) {
+            header
+
+            if displayedTasks.isEmpty {
+                emptyState
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
                 sortPicker
-
-                if displayedTasks.isEmpty {
-                    Spacer()
-                    Text(isShowingCompleted ? "実行済のタスクはありません" : "実行中のタスクはありません")
-                        .foregroundColor(Color("GrayTextColor"))
-                    Spacer()
-                } else {
-                    taskList
-                }
-            }
-            .background(Color("BackgroundColor").ignoresSafeArea())
-
-            if isAddingTask || editingTask != nil {
-                Color.black.opacity(0.3)
-                    .ignoresSafeArea()
-                    .onTapGesture {
-                        withAnimation {
-                            isAddingTask = false
-                            editingTask = nil
-                        }
-                    }
-            }
-
-            if isAddingTask {
-                TaskAddPopupView(isShowing: $isAddingTask, source: "task_list")
-                    .transition(.opacity)
-                    .zIndex(1)
-            }
-
-            if let task = editingTask {
-                TaskEditPopupView(task: task, isShowing: editingTaskBinding, source: "task_list")
-                    .transition(.opacity)
-                    .zIndex(1)
+                taskList
             }
         }
-        .ignoresSafeArea(.keyboard, edges: .bottom)
-        .sheet(isPresented: $isShowingSupport) {
-            SupportDeveloperView(source: "task_list")
-                .environmentObject(subscriptionStore)
+        .readableWidth()
+        .background(Color("BackgroundColor").ignoresSafeArea())
+        .taskUndoToast()
+        .sheet(item: $formRoute) { route in
+            TaskFormSheet(mode: route.mode, source: "task_list")
         }
         .onChange(of: sortOptionRawValue) { _, newValue in
             AnalyticsService.shared.log("task_sort_changed", parameters: [
@@ -69,42 +39,55 @@ struct TaskExecutionView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 4) {
             Menu {
-                Button {
-                    withAnimation { isShowingCompleted = false }
-                } label: {
-                    Label("実行中", systemImage: "list.bullet")
-                }
-                Button {
-                    withAnimation { isShowingCompleted = true }
-                } label: {
-                    Label("実行済", systemImage: "checkmark.circle")
+                Picker("表示するタスク", selection: $isShowingCompleted.animation()) {
+                    Label("復習中", systemImage: "arrow.triangle.2.circlepath").tag(false)
+                    Label("完了", systemImage: "checkmark.circle").tag(true)
                 }
             } label: {
                 HStack(spacing: 6) {
-                    Text(isShowingCompleted ? "実行済のタスク" : "実行中のタスク")
+                    Text(isShowingCompleted ? "完了したタスク" : "復習中のタスク")
                         .font(.title2.bold())
                     Image(systemName: "chevron.down")
                         .font(.subheadline.bold())
+                        .accessibilityHidden(true)
                 }
                 .foregroundColor(Color("PrimaryColor"))
             }
 
             Spacer()
 
-            SupportSubscriptionButton(isPresented: $isShowingSupport, source: "task_list")
-            Button {
-                AnalyticsService.shared.log("task_add_button_tapped", parameters: ["source": "task_list"])
-                withAnimation { isAddingTask = true }
-            } label: {
-                Image(systemName: "plus.circle.fill")
-                    .font(.title2)
-                    .foregroundColor(Color("PrimaryColor"))
+            HeaderActions(source: "task_list", onAdd: addTask)
+        }
+        .foregroundColor(Color("PrimaryColor"))
+        .padding(.leading, 20)
+        .padding(.trailing, 10)
+        .padding(.vertical, 8)
+    }
+
+    @ViewBuilder
+    private var emptyState: some View {
+        if isShowingCompleted {
+            ContentUnavailableView {
+                Label("完了したタスクはまだありません", systemImage: "trophy")
+            } description: {
+                Text("4回の復習を終えたタスクがここに並びます。")
+                    .foregroundColor(Color("GrayTextColor"))
+            }
+        } else {
+            ContentUnavailableView {
+                Label("復習中のタスクはありません", systemImage: "arrow.triangle.2.circlepath")
+            } description: {
+                Text("覚えたいことを登録すると、復習日を自動で組み立てます。")
+                    .foregroundColor(Color("GrayTextColor"))
+            } actions: {
+                Button("タスクを追加", action: addTask)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .tint(Color("PrimaryColor"))
             }
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 16)
     }
 
     private var sortPicker: some View {
@@ -113,16 +96,7 @@ struct TaskExecutionView: View {
                 .font(.subheadline)
                 .foregroundColor(Color("GrayTextColor"))
             Spacer()
-            Menu {
-                Picker("並び順", selection: $sortOptionRawValue) {
-                    ForEach(TaskSortOption.allCases) { option in
-                        Text(option.displayName).tag(option.rawValue)
-                    }
-                }
-            } label: {
-                Label(sortOption.displayName, systemImage: "arrow.up.arrow.down")
-                    .font(.subheadline)
-            }
+            TaskSortMenu(selection: $sortOptionRawValue)
         }
         .padding(.horizontal, 20)
         .padding(.bottom, 8)
@@ -131,39 +105,18 @@ struct TaskExecutionView: View {
     private var taskList: some View {
         List {
             ForEach(displayedTasks) { task in
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(task.title)
-                            .foregroundColor(Color("TextColor"))
-                        Text(task.scheduledDate, format: .dateTime.year().month().day())
-                            .font(.caption)
-                            .foregroundColor(Color("GrayTextColor"))
-                    }
-                    Spacer()
-                    Text(isShowingCompleted ? "完了" : "\(task.completionCount + 1)回目")
-                        .font(.subheadline)
-                        .foregroundColor(Color("GrayTextColor"))
-                }
-                .padding(.vertical, 8)
-                .listRowBackground(Color("CardBackground"))
-                .swipeActions(edge: .leading, allowsFullSwipe: false) {
-                    if !isShowingCompleted {
-                        Button {
-                            editingTask = task
-                        } label: {
-                            Label("編集", systemImage: "pencil")
-                        }
-                        .tint(Color("PrimaryColor"))
-                    }
-                }
-                .swipeActions(edge: .trailing) {
-                    Button(role: .destructive) {
-                        taskManager.deleteTask(task, source: "task_list")
-                    } label: {
-                        Label("削除", systemImage: "trash")
-                    }
-                    .tint(Color("DeleteColor"))
-                }
+                TaskRow(
+                    task: task,
+                    dateText: task.scheduledDate.formatted(.dateTime.year().month().day()),
+                    isOverdue: !isShowingCompleted
+                        && task.scheduledDate < taskManager.currentDay,
+                    isCompleted: isShowingCompleted,
+                    onEdit: { formRoute = .edit(task) },
+                    onComplete: { taskManager.completeTask(task, source: "task_list") },
+                    onForget: { taskManager.markForgotten(task, source: "task_list") },
+                    onRestart: { taskManager.restartTask(task, source: "task_list") },
+                    onDelete: { taskManager.deleteTask(task, source: "task_list") }
+                )
             }
         }
         .scrollContentBackground(.hidden)
@@ -172,22 +125,18 @@ struct TaskExecutionView: View {
     }
 
     private var displayedTasks: [Task] {
-        sortOption.sorted(isShowingCompleted ? taskManager.completedTasks : taskManager.tasks)
+        let sortOption = TaskSortOption(rawValue: sortOptionRawValue) ?? .scheduledDate
+        return sortOption.sorted(isShowingCompleted ? taskManager.completedTasks : taskManager.tasks)
     }
 
-    private var sortOption: TaskSortOption {
-        TaskSortOption(rawValue: sortOptionRawValue) ?? .scheduledDate
-    }
-
-    private var editingTaskBinding: Binding<Bool> {
-        Binding(
-            get: { editingTask != nil },
-            set: { if !$0 { editingTask = nil } }
-        )
+    private func addTask() {
+        AnalyticsService.shared.log("task_add_button_tapped", parameters: ["source": "task_list"])
+        formRoute = .add(Date())
     }
 }
 
 #Preview {
     TaskExecutionView()
         .environmentObject(TaskManager())
+        .environmentObject(SupportSubscriptionStore())
 }

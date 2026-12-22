@@ -35,26 +35,39 @@ private struct AdMobBannerRepresentable: UIViewRepresentable {
         Coordinator()
     }
 
-    func makeUIView(context: Context) -> BannerView {
+    func makeUIView(context: Context) -> UIView {
         let banner = BannerView(adSize: adSize)
         banner.delegate = context.coordinator
 
         #if DEBUG
-        banner.adUnitID = "ca-app-pub-3940256099942544/2934735716"
+        banner.adUnitID = "ca-app-pub-3940256099942544/2435281174"
         #else
         banner.adUnitID = "ca-app-pub-3453173920554262/8424824503"
         #endif
 
+        // SwiftUIがBannerViewのframeを直接変えると、SDKが広告サイズを二重に加算して
+        // 画面からはみ出すため、コンテナの中央に置いてサイズをSDKに任せる
+        let container = UIView()
+        container.clipsToBounds = true
+        container.addSubview(banner)
+        banner.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            banner.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+            banner.centerYAnchor.constraint(equalTo: container.centerYAnchor)
+        ])
+        context.coordinator.banner = banner
+
         loadIfPossible(banner, coordinator: context.coordinator)
-        return banner
+        return container
     }
 
-    func updateUIView(_ uiView: BannerView, context: Context) {
+    func updateUIView(_ uiView: UIView, context: Context) {
+        guard let banner = context.coordinator.banner else { return }
         if context.coordinator.loadedAdSizeDescription != string(for: adSize) {
-            uiView.adSize = adSize
+            banner.adSize = adSize
             context.coordinator.hasLoaded = false
         }
-        loadIfPossible(uiView, coordinator: context.coordinator)
+        loadIfPossible(banner, coordinator: context.coordinator)
     }
 
     private func loadIfPossible(_ banner: BannerView, coordinator: Coordinator) {
@@ -87,6 +100,7 @@ private struct AdMobBannerRepresentable: UIViewRepresentable {
     }
 
     final class Coordinator: NSObject, BannerViewDelegate {
+        weak var banner: BannerView?
         var hasLoaded = false
         var isLoading = false
         var loadedAdSizeDescription = ""

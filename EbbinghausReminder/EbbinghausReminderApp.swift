@@ -36,8 +36,14 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
         AnalyticsService.shared.log("notification_opened", parameters: [
             "action": response.actionIdentifier == UNNotificationDefaultActionIdentifier ? "default" : "other"
         ])
+        NotificationCenter.default.post(name: .openTodayTab, object: nil)
         completionHandler()
     }
+}
+
+extension Notification.Name {
+    /// 復習の通知を開いたときに「今日のタスク」タブへ移動する
+    static let openTodayTab = Notification.Name("openTodayTab")
 }
 
 @main
@@ -51,6 +57,9 @@ struct EbbinghausReminderApp: App {
         UITabBar.appearance().backgroundColor = UIColor(named: "BackgroundColor")
         UITabBar.appearance().unselectedItemTintColor = UIColor(named: "GrayTextColor")
         UITabBar.appearance().tintColor = UIColor(named: "PrimaryColor")
+        UIPageControl.appearance().currentPageIndicatorTintColor = UIColor(named: "PrimaryColor")
+        UIPageControl.appearance().pageIndicatorTintColor = UIColor(named: "GrayTextColor")?
+            .withAlphaComponent(0.4)
     }
 
     var body: some Scene {
@@ -69,6 +78,11 @@ private struct AppRootView: View {
     @AppStorage("hasCompletedOnboarding") private var hasCompletedOnboarding = false
     @State private var isShowingOnboarding = false
     @State private var didEvaluateOnboarding = false
+    @State private var isShowingTrackingIntro = false
+    @State private var canPrepareTrackingSDKs = false
+    /// 初回は使い始めるまで広告の確認を待つ
+    @State private var isTrackingFlowPending = false
+    @State private var wasInBackground = false
     @State private var selectedTab = Self.initialTab
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.requestReview) private var requestReview
@@ -80,17 +94,17 @@ private struct AppRootView: View {
                     TodayTaskView()
                         .tag(0)
                         .tabItem {
-                            Label("今日のタスク", systemImage: "calendar")
+                            Label("今日のタスク", systemImage: "checklist")
                         }
                     TaskExecutionView()
                         .tag(1)
                         .tabItem {
-                            Label("実行中", systemImage: "list.bullet")
+                            Label("復習中", systemImage: "arrow.triangle.2.circlepath")
                         }
                     TaskCalendarView()
                         .tag(2)
                         .tabItem {
-                            Label("カレンダー", systemImage: "calendar.circle")
+                            Label("カレンダー", systemImage: "calendar")
                         }
                 }
 
@@ -100,22 +114,59 @@ private struct AppRootView: View {
                     && trackingAuthorization.areSDKsReady
                     && subscriptionStore.hasCheckedEntitlement
                     && !subscriptionStore.isSubscribed {
-                    Divider()
                     AdMobBannerView(width: geometry.size.width)
-                        .padding(.top, 4)
+                        // タブの操作と広告の誤タップを防ぐ
+                        .padding(.top, 12)
                 }
             }
         }
+        .ignoresSafeArea(.keyboard)
         .background(Color("BackgroundColor").ignoresSafeArea())
         .fullScreenCover(isPresented: $isShowingOnboarding) {
             OnboardingView {
                 hasCompletedOnboarding = true
+                isTrackingFlowPending = true
                 isShowingOnboarding = false
             }
             .environmentObject(taskManager)
             .interactiveDismissDisabled()
         }
+        .sheet(isPresented: $isShowingTrackingIntro, onDismiss: { canPrepareTrackingSDKs = true }) {
+            TrackingIntroView { isShowingTrackingIntro = false }
+        }
         .onAppear(perform: evaluateOnboarding)
+        .sensoryFeedback(trigger: taskManager.undoHistory.count) { oldCount, newCount in
+            newCount > oldCount && taskManager.undoAction?.kind == .completed ? .success : nil
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .openTodayTab)) { _ in
+            selectedTab = 0
+        }
+        .onReceive(
+            NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)
+        ) { _ in
+            taskManager.refreshCurrentDay()
+        }
+        .onChange(of: taskManager.tasks.count) { oldCount, newCount in
+            guard isTrackingFlowPending, newCount > oldCount else { return }
+            _Concurrency.Task { await beginTrackingFlowAfterFirstTask() }
+        }
+        .onChange(of: trackingAuthorization.areSDKsReady) { _, isReady in
+            // SDKの準備前に設定した属性は送られないため、ここで送り直す
+            guard isReady else { return }
+            UserProfileStore.shared.applyToAnalytics()
+            AnalyticsService.shared.setUserProperty(
+                hasCompletedOnboarding ? "completed" : "not_completed",
+                forName: "onboarding_status"
+            )
+        }
+        .task(id: taskManager.undoAction?.id) {
+            guard let action = taskManager.undoAction else { return }
+            AccessibilityNotification.Announcement(action.message).post()
+            let seconds = UIAccessibility.isVoiceOverRunning ? 15 : 5
+            try? await _Concurrency.Task.sleep(for: .seconds(seconds))
+            guard !_Concurrency.Task.isCancelled else { return }
+            taskManager.dismissUndo()
+        }
         .onChange(of: selectedTab) { _, newValue in
             let screen = Self.screenName(for: newValue)
             AnalyticsService.shared.log("tab_selected", parameters: ["tab": screen])
@@ -124,8 +175,10 @@ private struct AppRootView: View {
         .onChange(of: taskManager.reviewRequestCount) { _, _ in
             guard !Self.isStoreScreenshotMode else { return }
             _Concurrency.Task { @MainActor in
-                // 完了操作のアニメーションが終わってから表示する
-                try? await _Concurrency.Task.sleep(for: .seconds(1))
+                // 「取り消す」を操作できるよう、完了の通知が消えてから表示する
+                while taskManager.undoAction != nil {
+                    try? await _Concurrency.Task.sleep(for: .seconds(0.5))
+                }
                 requestReview()
             }
         }
@@ -133,6 +186,13 @@ private struct AppRootView: View {
             AnalyticsService.shared.log("app_lifecycle_changed", parameters: [
                 "phase": Self.scenePhaseName(newPhase)
             ])
+            if newPhase == .background {
+                wasInBackground = true
+            } else if newPhase == .active {
+                taskManager.refreshCurrentDay()
+                if wasInBackground && isTrackingFlowPending { beginTrackingFlow() }
+                wasInBackground = false
+            }
         }
         .onOpenURL { url in
             guard url.scheme == "ebbinghausreminder" else { return }
@@ -178,6 +238,32 @@ private struct AppRootView: View {
         )
         if isShowingOnboarding {
             AnalyticsService.shared.log("onboarding_started")
+        } else {
+            beginTrackingFlow()
+        }
+    }
+
+    /// 最初のタスクを追加したあと、通知の許可と重ならないときだけ始める。
+    /// 重なるときは、次にアプリへ戻ったときか次回の起動に回す。
+    @MainActor
+    private func beginTrackingFlowAfterFirstTask() async {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        let willAskNotifications = settings.authorizationStatus == .notDetermined
+            && !taskManager.hasDeclinedNotifications
+        guard !willAskNotifications else { return }
+        // 追加シートが閉じ、一覧に載ったことを見せてから表示する
+        try? await _Concurrency.Task.sleep(for: .seconds(1.5))
+        guard isTrackingFlowPending else { return }
+        beginTrackingFlow()
+    }
+
+    /// 許可ダイアログの前に、何のための確認かを説明する
+    private func beginTrackingFlow() {
+        isTrackingFlowPending = false
+        if trackingAuthorization.needsAuthorizationRequest {
+            isShowingTrackingIntro = true
+        } else {
+            canPrepareTrackingSDKs = true
         }
     }
 
@@ -199,7 +285,7 @@ private struct AppRootView: View {
     }
 
     private var shouldPrepareTrackingSDKs: Bool {
-        didEvaluateOnboarding && !isShowingOnboarding && !Self.isStoreScreenshotMode
+        canPrepareTrackingSDKs && !isShowingOnboarding && !Self.isStoreScreenshotMode
     }
 
     private static var isStoreScreenshotMode: Bool {

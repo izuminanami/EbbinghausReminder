@@ -4,10 +4,8 @@ struct OnboardingView: View {
     @EnvironmentObject private var taskManager: TaskManager
     @State private var page = 0
     @State private var notificationTime = Date()
-    @ObservedObject private var profileStore = UserProfileStore.shared
 
-    private let profilePage = 2
-    private let lastPage = 3
+    private let lastPage = 2
 
     let onFinish: () -> Void
 
@@ -18,15 +16,12 @@ struct OnboardingView: View {
                 if page < lastPage {
                     Button("あとで") {
                         AnalyticsService.shared.log("onboarding_skipped", parameters: ["page": page])
-                        if page == profilePage {
-                            profileStore.logSubmitted(source: "onboarding")
-                        }
                         onFinish()
                     }
                     .foregroundColor(Color("GrayTextColor"))
                 }
             }
-            .frame(height: 24)
+            .frame(minHeight: 24)
 
             TabView(selection: $page) {
                 OnboardingPage(
@@ -43,9 +38,6 @@ struct OnboardingView: View {
                 )
                 .tag(1)
 
-                profilePageView
-                    .tag(profilePage)
-
                 notificationPage
                     .tag(lastPage)
             }
@@ -53,33 +45,34 @@ struct OnboardingView: View {
             .indexViewStyle(.page(backgroundDisplayMode: .always))
 
             if page < lastPage {
-                Button("次へ") {
+                Button {
                     AnalyticsService.shared.log("onboarding_next_tapped", parameters: ["from_page": page])
-                    if page == profilePage {
-                        profileStore.logSubmitted(source: "onboarding")
-                    }
                     withAnimation { page += 1 }
+                } label: {
+                    Text("次へ").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(Color("PrimaryColor"))
                 .controlSize(.large)
-                .frame(maxWidth: .infinity)
             } else {
                 VStack(spacing: 12) {
-                    Button("通知を設定して始める") {
+                    Button {
                         taskManager.updateNotificationTime(to: notificationTime, source: "onboarding")
+                        taskManager.requestNotificationPermission(source: "onboarding")
                         AnalyticsService.shared.log("onboarding_completed", parameters: [
                             "notification_choice": "enabled"
                         ])
                         AnalyticsService.shared.setUserProperty("completed", forName: "onboarding_status")
                         onFinish()
+                    } label: {
+                        Text("通知を設定して始める").frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(Color("PrimaryColor"))
                     .controlSize(.large)
-                    .frame(maxWidth: .infinity)
 
                     Button("通知なしで始める") {
+                        taskManager.declineNotifications()
                         AnalyticsService.shared.log("onboarding_completed", parameters: [
                             "notification_choice": "disabled"
                         ])
@@ -92,6 +85,7 @@ struct OnboardingView: View {
         }
         .padding(.horizontal, 28)
         .padding(.vertical, 24)
+        .readableWidth(520)
         .background(Color("BackgroundColor").ignoresSafeArea())
         .onAppear {
             notificationTime = taskManager.preferredNotificationTime
@@ -103,29 +97,8 @@ struct OnboardingView: View {
         }
     }
 
-    private var profilePageView: some View {
-        VStack(spacing: 20) {
-            Image(systemName: "person.crop.circle.badge.questionmark")
-                .font(.system(size: 60))
-                .foregroundStyle(Color("PrimaryColor"))
-
-            Text("あなたについて")
-                .font(.largeTitle.bold())
-                .multilineTextAlignment(.center)
-                .foregroundColor(Color("TextColor"))
-
-            Text("アプリ改善の参考にします。回答は任意で、あとから歯車ボタンで変更できます。")
-                .font(.body)
-                .multilineTextAlignment(.center)
-                .foregroundColor(Color("GrayTextColor"))
-
-            UserProfileFields(store: profileStore)
-        }
-        .padding(.bottom, 24)
-    }
-
     private var notificationPage: some View {
-        VStack(spacing: 22) {
+        OnboardingScrollPage(spacing: 22) {
             Image(systemName: "bell.badge.fill")
                 .font(.system(size: 68))
                 .foregroundStyle(Color("PrimaryColor"))
@@ -135,7 +108,7 @@ struct OnboardingView: View {
                 .multilineTextAlignment(.center)
                 .foregroundColor(Color("TextColor"))
 
-            Text("復習しやすい時刻に、まとめてお知らせします。時刻はあとから歯車ボタンで変更できます。")
+            Text("復習がある日に、1日1回まとめてお知らせします。時刻はあとから歯車ボタンで変更できます。")
                 .font(.body)
                 .multilineTextAlignment(.center)
                 .foregroundColor(Color("GrayTextColor"))
@@ -148,7 +121,6 @@ struct OnboardingView: View {
             .datePickerStyle(.wheel)
             .labelsHidden()
         }
-        .padding(.bottom, 24)
     }
 }
 
@@ -158,7 +130,7 @@ private struct OnboardingPage: View {
     let message: String
 
     var body: some View {
-        VStack(spacing: 24) {
+        OnboardingScrollPage(spacing: 24) {
             Image(systemName: icon)
                 .font(.system(size: 72))
                 .foregroundStyle(Color("PrimaryColor"))
@@ -174,7 +146,24 @@ private struct OnboardingPage: View {
                 .foregroundColor(Color("GrayTextColor"))
         }
         .padding(.horizontal, 8)
-        .padding(.bottom, 24)
+    }
+}
+
+/// 通常は中央に置き、小さい画面や大きい文字で収まらないときだけスクロールする。
+private struct OnboardingScrollPage<Content: View>: View {
+    let spacing: CGFloat
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        GeometryReader { geometry in
+            ScrollView {
+                VStack(spacing: spacing) { content }
+                    .padding(.bottom, 56)
+                    .frame(maxWidth: .infinity, minHeight: geometry.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollIndicators(.hidden)
+        }
     }
 }
 

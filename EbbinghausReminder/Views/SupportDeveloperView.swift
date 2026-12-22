@@ -140,7 +140,7 @@ struct SupportDeveloperView: View {
             if let errorMessage = subscriptionStore.errorMessage {
                 Text(errorMessage)
                     .font(.footnote)
-                    .foregroundColor(Color("DeleteColor"))
+                    .foregroundColor(Color("OverdueTextColor"))
                     .multilineTextAlignment(.center)
             }
         }
@@ -177,6 +177,7 @@ struct SupportSubscriptionButton: View {
                 isPresented = true
             } label: {
                 Image(systemName: "crown")
+                    .headerIcon()
                     .accessibilityLabel("広告を削除して開発者を支援")
             }
         }
